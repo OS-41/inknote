@@ -124,6 +124,26 @@ body.m-select #cvP{cursor:default}
 #gSel .tb:disabled{opacity:.4}
 body.drawing #paper{-webkit-user-select:none;user-select:none}
 #more{display:block;margin:14px auto 0}
+/* ---- 縦書きのページ（ページごとに切り替え。紙は B5 の固定サイズ） ---- */
+#paper.vert{writing-mode:vertical-rl;overflow:hidden;padding-top:calc(var(--mm)*12)}
+#paper.vert #hdr,#paper.vert #corrLayer,#paper.vert #imLayer,#paper.vert #imHit,#paper.vert #selLayer{writing-mode:horizontal-tb}
+#paper.vert #head{margin:0 0 0 calc(var(--mm)*2);padding:0}
+#paper.vert #title{box-shadow:-1.5px 0 0 var(--rule);padding:0 calc(var(--mm)*1) 0 calc(var(--mm)*2.5);min-height:0;min-width:calc(var(--mm)*10)}
+#paper.vert #subtitle{padding:0 calc(var(--mm)*1.5);min-height:0;min-width:calc(var(--mm)*6.7)}
+#paper.vert #body{min-height:0;text-orientation:mixed;overflow:clip}
+#paper.vert #body.ph::before{left:auto;right:0;top:0}
+#paper.vert #body ul,#paper.vert #body ol{padding-left:0;padding-top:1.6em}
+#paper.vert #body blockquote{padding-left:0;padding-top:.8em;border-left:none;border-top:3px solid var(--acc)}
+#paper.vert #body hr{border-top:none;border-right:1px dashed #9fb3c4;margin:0 calc(var(--row)/2 - .5px)}
+#paper.vert #body .blk{writing-mode:horizontal-tb;margin:0 calc(var(--row)/2) 0 0;width:calc(var(--mm)*95);max-height:100%;overflow:hidden}
+#paper.vert #ruling .tri{display:none}
+#paper.vert ~ #more{display:none}
+.tcy{text-combine-upright:all;-webkit-text-combine:horizontal}
+#vOver{display:flex;align-items:center;justify-content:center;gap:10px;flex-wrap:wrap;max-width:860px;margin:10px auto 0;padding:8px 12px;border-radius:10px;background:#fbe9e5;color:#9b2c1f;font-size:14px}
+#vOver.hide{display:none}
+#pgDir{font-weight:700;font-size:15px}
+#pgDir.on{background:#2f5fa8;color:#fff}
+
 /* blocks */
 .blk{margin:16px 0;border:1px solid var(--bd);border-radius:12px;background:#fff;padding:12px 14px;line-height:1.65;position:relative}
 .blk-head{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--mute);margin-bottom:8px;-webkit-user-select:none;user-select:none;flex-wrap:wrap}
@@ -648,12 +668,14 @@ body.drawing .cmark .clabel{pointer-events:none}
       <div id="imLayer"></div>
       <div id="imHit"></div>
     </div>
+    <div id="vOver" class="hide">このページの本文が紙に入りきっていません（はみ出した部分は表示されません）。<button class="bb" id="vOverMove">はみ出した分を次のページへ送る</button></div>
     <button class="bb" id="more">＋ 下に手書き用の余白を追加</button>
   </div>
   <div id="pager">
     <button class="tb" id="pgPrev" title="前のページ（右へスワイプ）"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
     <span id="pgInfo">1 / 1</span>
     <button class="tb" id="pgNext" title="次のページ（左へスワイプ）"><svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button>
+    <button class="tb" id="pgDir" title="このページを縦書き／横書きに切り替え">縦</button>
     <button class="tb" id="pgAdd" title="このページの後ろに新しいページを追加"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
     <button class="tb" id="pgDel" title="このページを削除"><svg viewBox="0 0 24 24"><path d="M5 7h14M9 7V5h6v2M7 7l1 12h8l1-12"/></svg></button>
   </div>
@@ -1102,6 +1124,7 @@ function fillPaper() {
   $('#fNo').dataset.ph = String(pgi + 1);
   $('#fDate').textContent = pg.date || '';
   titleEl.dataset.ph = pgi === 0 ? 'タイトル' : 'タイトル（このページ）';
+  paper.classList.toggle('vert', !!pg.vert);
   bodyEl.innerHTML = sanitize(pg.body || '<p><br></p>');
   if (typeof updatePager === 'function') updatePager();
   $$('.blk', bodyEl).forEach(renderBlock);
@@ -1168,6 +1191,8 @@ function updatePager() {
   $('#pgInfo').textContent = `${pgi + 1} / ${n}`;
   $('#pgPrev').disabled = pgi <= 0; $('#pgNext').disabled = pgi >= n - 1;
   $('#pgDel').disabled = n <= 1;
+  const v = !!(pageObj() || {}).vert, d = $('#pgDir');
+  if (d) { d.classList.toggle('on', v); d.title = v ? 'このページは縦書きです（タップで横書きに）' : 'このページを縦書きにする'; }
 }
 function goPage(i, anim = true) {
   if (!cur || !cur.pages) return;
@@ -1186,6 +1211,7 @@ function addPage(body, toast_ = true) {
   if (!cur) return;
   capturePage();
   const p = newPageObj(body);
+  if ((pageObj() || {}).vert) p.vert = true;
   cur.pages.splice(pgi + 1, 0, p); inkByPage[p.id] = [];
   markDirty('note'); goPage(pgi + 1);
   if (toast_) toast(`${pgi + 1}ページ目を追加しました`);
@@ -1224,6 +1250,50 @@ function deletePage() {
 $('#pgPrev').onclick = () => goPage(pgi - 1);
 $('#pgNext').onclick = () => goPage(pgi + 1);
 $('#pgAdd').onclick = () => addPage();
+/* ---- 縦書きのページ ---- */
+const isVert = () => !!(pageObj() || {}).vert;
+// 本文が紙の左端からはみ出している幅（px）。横書きのページでは 0
+function vertOverflow() {
+  if (!paper.classList.contains('vert') || !bodyEl.firstChild) return 0;
+  const r = document.createRange(); r.selectNodeContents(bodyEl);
+  const cr = r.getBoundingClientRect(), br = bodyEl.getBoundingClientRect();
+  return cr.width && cr.left < br.left - 2 ? Math.ceil(br.left - cr.left) : 0;
+}
+var vOverT = 0;
+function checkVOver() { clearTimeout(vOverT); vOverT = setTimeout(() => { $('#vOver').classList.toggle('hide', !vertOverflow()); }, 250); }
+bodyEl.addEventListener('input', () => { if (paper.classList.contains('vert')) checkVOver(); });
+// はみ出した段落を、後ろから順に次のページ（新しいページ）へ送る
+function moveVertOverflow() {
+  if (!vertOverflow()) { checkVOver(); return; }
+  const moved = []; let guard = 0;
+  while (vertOverflow() && bodyEl.children.length > 1 && guard++ < 1000) { const last = bodyEl.lastElementChild; moved.unshift(last); last.remove(); }
+  if (!moved.length) { toast('1つの段落が長すぎて送れません。段落の途中にカーソルを置いて「改ページ」してください', 6000); return; }
+  const tmp = document.createElement('div'); moved.forEach(n => tmp.append(n));
+  tmp.querySelectorAll('.blk').forEach(b => { b.textContent = ''; });
+  tmp.querySelectorAll('.mask').forEach(m => m.classList.remove('open', 'wrong', 'right'));
+  ensureBody();
+  addPage(tmp.innerHTML, false);
+  // 送った先のページにも入りきらなければ、続けて次のページへ送る
+  vMoveN = (vMoveN || 0) + 1;
+  if (vertOverflow() && bodyEl.children.length > 1 && vMoveN < 50) { moveVertOverflow(); return; }
+  toast(vMoveN > 1 ? `入りきらなかった本文を ${vMoveN} ページに分けて送りました（今は ${pgi + 1}ページ目）` : `入りきらなかった ${moved.length} 段落を次のページ（${pgi + 1}ページ目）へ送りました`);
+  vMoveN = 0;
+}
+var vMoveN = 0;
+$('#vOverMove').onclick = moveVertOverflow;
+$('#pgDir').addEventListener('mousedown', e => e.preventDefault());
+$('#pgDir').onclick = () => {
+  const p = pageObj(); if (!p) return;
+  const go = () => {
+    capturePage(); p.vert = !p.vert; markDirty('note'); fillPaper();
+    toast(p.vert ? 'このページを縦書きにしました（紙は B5 の大きさで固定されます）' : 'このページを横書きにしました');
+  };
+  if ((inkByPage[p.id] || []).length) {
+    const md = modal({ title: p.vert ? '横書きに切り替え' : '縦書きに切り替え', body: h('div', { text: 'このページの手書きは今の位置のまま残るため、キーボードで入力した本文との位置関係がずれます。切り替えますか？' }),
+      actions: [{ label: 'キャンセル' }, { label: '切り替える', cls: 'pri', onClick: () => { md.close(); go(); } }] });
+  } else go();
+};
+
 $('#pgDel').onclick = deletePage;
 for (const id of ['#pgPrev', '#pgNext', '#pgAdd', '#pgDel', '#bBreak']) $(id).addEventListener('mousedown', e => e.preventDefault());
 $('#bBreak').onclick = breakPage;
@@ -1577,8 +1647,24 @@ function applyPaperGeometry() {
   paper.style.setProperty('--mm', mm + 'px');
   paper.style.setProperty('--row', row + 'px');
   // ruling tile: 6mm wide x 1 row. 大ドット＝罫線上 6mm 間隔 / 細ドット＝3mm 格子（行の中央と罫線上）
-  const key = mm.toFixed(3) + '/' + ruleMM();
+  const vert = paper.classList.contains('vert');
+  const key = mm.toFixed(3) + '/' + ruleMM() + (vert ? '/v' : '');
   const ruling = $('#ruling');
+  if (key !== rulingKey && vert) {
+    rulingKey = key;
+    const tw = row, q = row / 4, x = row - 0.5, c = '#86a9c6', f = ruleMM() / 6;
+    const big = Math.max(1.05, mm * 0.24 * Math.sqrt(f)), small = Math.max(0.55, mm * 0.11 * Math.sqrt(f));
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${tw}" height="${row}" viewBox="0 0 ${tw} ${row}">` +
+      `<line x1="${x}" y1="0" x2="${x}" y2="${row}" stroke="${c}" stroke-width="0.8" stroke-opacity="0.75"/>` +
+      `<circle cx="${x}" cy="${q}" r="${big}" fill="${c}"/>` +
+      `<circle cx="${x}" cy="${q * 3}" r="${small}" fill="${c}" fill-opacity="0.85"/>` +
+      `<circle cx="${row / 2}" cy="${q}" r="${small}" fill="${c}" fill-opacity="0.85"/>` +
+      `<circle cx="${row / 2}" cy="${q * 3}" r="${small}" fill="${c}" fill-opacity="0.85"/>` +
+      `</svg>`;
+    ruling.style.backgroundImage = `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
+    ruling.style.backgroundSize = `${tw}px ${row}px`;
+    ruling.style.backgroundPosition = 'right top';
+  }
   if (key !== rulingKey) {
     rulingKey = key;
     // 横方向のドット間隔も罫線の幅に合わせる（6mm罫 → 6mm 間隔、4mm罫 → 4mm 間隔）
@@ -1598,6 +1684,13 @@ function applyPaperGeometry() {
   // snap every block to the ruling grid so text after it stays on the lines
   for (const fig of bodyEl.children) {
     if (!fig.classList || !fig.classList.contains('blk')) continue;
+    if (vert) {   // 縦書き：図表の左側の余白で列にそろえる
+      const n = Math.max(1, Math.ceil((row / 2 + fig.offsetWidth) / row - 0.15)), v = (n * row - row / 2 - fig.offsetWidth).toFixed(2) + 'px';
+      if (fig.style.marginLeft !== v) fig.style.marginLeft = v;
+      if (fig.style.marginBottom) fig.style.marginBottom = '';
+      continue;
+    }
+    if (fig.style.marginLeft) fig.style.marginLeft = '';
     const total = row / 2 + fig.offsetHeight;
     // 拡大率で端数の丸めが変わっても行数が変わらないよう、少しのはみ出し（行の15%まで）は同じ行数として扱う
     const n = Math.max(1, Math.ceil(total / row - 0.15));
@@ -1609,13 +1702,44 @@ function applyPaperGeometry() {
 }
 function relayout() {
   W = paper.clientWidth || 1;
+  const vert = paper.classList.contains('vert');
+  if (vert) {   // 縦書き：紙は B5（182×257mm）で固定。本文の幅は見出しの左から綴じ穴の手前まで
+    const mm0 = W / 182, hv = Math.round(mm0 * 257) + 'px';
+    if (paper.style.height !== hv) paper.style.height = hv;
+    if (paper.style.minHeight !== hv) paper.style.minHeight = hv;
+    const head = $('#head'), bw = Math.max(mm0 * 20, head.offsetLeft - mm0 * 15 - mm0 * 2);
+    bodyEl.style.width = bw + 'px';
+  } else {
+    if (paper.style.height) paper.style.height = '';
+    if (bodyEl.style.width) bodyEl.style.width = '';
+  }
   const { mm, row } = applyPaperGeometry();
+  const rl = $('#ruling');
+  if (vert) {
+    const H = paper.offsetHeight;
+    const right = bodyEl.offsetLeft + bodyEl.offsetWidth, n = Math.max(1, Math.floor((right - mm * 12) / row));
+    rl.style.top = bodyEl.offsetTop + 'px'; rl.style.height = bodyEl.offsetHeight + 'px';
+    rl.style.left = (right - n * row) + 'px'; rl.style.width = (n * row) + 'px'; rl.style.right = 'auto';
+    dpr = Math.min(window.devicePixelRatio || 1, Math.sqrt(15e6 / (W * H)));
+    for (const c of [cvM, cvP]) {
+      c.width = Math.max(1, Math.floor(W * dpr)); c.height = Math.max(1, Math.floor(H * dpr));
+      c.style.width = W + 'px'; c.style.height = H + 'px';
+      c.getContext('2d').setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+    redrawAll();
+    if (typeof syncImasks === 'function') syncImasks();
+    if (typeof syncCorrPos === 'function') syncCorrPos();
+    checkVOver();
+    return;
+  }
+  if (rl.style.left) { rl.style.left = ''; rl.style.width = ''; rl.style.right = ''; }
+  $('#vOver').classList.add('hide');
   const want = Math.max(scroller.clientHeight - 60, inkBottomPx() + 360, mm * 257) + ((pageObj() || cur || {}).pad || 0);
   const mh = Math.round(want) + 'px';
   if (paper.style.minHeight !== mh) paper.style.minHeight = mh;
   const H = paper.offsetHeight;
   const rTop = bodyEl.offsetTop - row * 0.12;
-  const rl = $('#ruling'); rl.style.top = rTop + 'px';
+  rl.style.top = rTop + 'px';
   const rows = Math.max(1, Math.floor((H - rTop - mm * 10) / row));
   rl.style.height = (rows * row) + 'px';
   dpr = Math.min(window.devicePixelRatio || 1, Math.sqrt(15e6 / (W * H)));
