@@ -125,8 +125,9 @@ body.m-select #cvP{cursor:default}
 body.drawing #paper{-webkit-user-select:none;user-select:none}
 #more{display:block;margin:14px auto 0}
 /* ---- 縦書きのページ（ページごとに切り替え。紙は B5 の固定サイズ） ---- */
-#paper.vert{writing-mode:vertical-rl;overflow:hidden;padding-top:calc(var(--mm)*12)}
-#paper.vert #hdr,#paper.vert #corrLayer,#paper.vert #imLayer,#paper.vert #imHit,#paper.vert #selLayer{writing-mode:horizontal-tb}
+#paper.vert{display:flex;flex-direction:row-reverse;align-items:stretch;overflow:hidden;padding-top:calc(var(--mm)*12)}
+/* 紙そのもの（手書きのキャンバスを含む）は横書きのまま。見出しと本文だけを縦書きにする（iPad で手書きの再描画が止まるのを避けるため） */
+#paper.vert #head,#paper.vert #body{writing-mode:vertical-rl;flex:none}
 #paper.vert #head{margin:0 0 0 calc(var(--mm)*2);padding:0}
 #paper.vert #title{box-shadow:-1.5px 0 0 var(--rule);padding:0 calc(var(--mm)*1) 0 calc(var(--mm)*2.5);min-height:0;min-width:calc(var(--mm)*10)}
 #paper.vert #subtitle{padding:0 calc(var(--mm)*1.5);min-height:0;min-width:calc(var(--mm)*6.7)}
@@ -1838,7 +1839,7 @@ function endPointer(e) {
   const ctx = st.t === 'm' ? ctxM : ctxP; prep(ctx, st); drawTail(ctx, st);
   pushUndo(); strokes.push(st);
   markDirty('ink');
-  if (inkBottomPx() + 360 > paper.offsetHeight - ((pageObj() || cur || {}).pad || 0)) relayout();
+  if (!paper.classList.contains('vert') && inkBottomPx() + 360 > paper.offsetHeight - ((pageObj() || cur || {}).pad || 0)) relayout();
 }
 cvP.addEventListener('pointerup', endPointer);
 cvP.addEventListener('pointercancel', endPointer);
