@@ -151,6 +151,7 @@ body.drawing #paper{-webkit-user-select:none;user-select:none}
 .blk-head .lab{font-weight:700;letter-spacing:.04em}
 .blk-head .sp{flex:1}
 .bb{font-size:12.5px;border:1px solid var(--bd);background:#faf8f3;border-radius:8px;padding:6px 10px;cursor:pointer;line-height:1.2}
+.bb.on{background:#e6eefb;border-color:#2f5fa8;color:#1f4a8a;font-weight:700}
 .bb.ai{color:var(--ai-ink);border-color:var(--ai-bd);background:var(--ai)}
 .blk img.main{max-width:100%;display:block;margin:0 auto;border-radius:6px}
 .blk figcaption{font-size:14px;color:#6c675d;text-align:center;margin-top:6px;outline:none;min-height:1.4em}
@@ -1206,6 +1207,7 @@ function goPage(i, anim = true) {
   fillPaper(); updatePager();
   scroller.scrollTop = 0; scroller.scrollLeft = 0;
   if (mode === 'check') applyCheckMarks(); else if (mode === 'mask') updateCheckBar();
+  if (typeof activeTab !== 'undefined' && (activeTab === 'study' || activeTab === 'proof') && typeof renderPanel === 'function') renderPanel();   // 「今のページ」の表示を更新
   if (anim) { paper.classList.remove('slideL', 'slideR'); void paper.offsetWidth; paper.classList.add(dir > 0 ? 'slideL' : 'slideR'); }
 }
 function addPage(body, toast_ = true) {
@@ -1333,8 +1335,11 @@ function htmlRoot(html) {
 }
 function pageRoots() {
   if (!cur || !cur.pages) return [{ root: bodyEl, live: true, p: { title: titleEl.innerText, subtitle: subEl.innerText } }];
-  return cur.pages.map((p, i) => i === pgi ? { root: bodyEl, live: true, p } : { root: htmlRoot(p.body), live: false, p });
+  const all = cur.pages.map((p, i) => ({ i, p })).filter(x => !EXAM_SCOPE || EXAM_SCOPE.has(x.p.id));
+  return all.map(({ i, p }) => i === pgi ? { root: bodyEl, live: true, p } : { root: htmlRoot(p.body), live: false, p });
 }
+// テストの出題範囲（ページ id の Set）。テストの作成・判定のあいだだけ設定する。null ならすべてのページ
+var EXAM_SCOPE = null;
 function rootText(root, live) {
   const c0 = root.cloneNode(true); c0.querySelectorAll('.corrfix').forEach(x => x.remove());
   const c = mathToText(c0);
@@ -2168,7 +2173,7 @@ let mcp = null;
 cap('mcp').then(m => { mcp = m; if (activeTab) renderPanel(); });
 let srcs = [];                       // sources of current note
 let pdata = { rel: null, sum: null, comp: null };
-let activeTab = null;
+var activeTab = null;
 let pnChain = Promise.resolve();
 function pnWrite(fn) { pnChain = pnChain.then(fn).catch(e => { console.error(e); toast('パネルの保存に失敗しました: ' + (e && e.message || e)); }); return pnChain; }
 function savePanel() { if (!cur) return; const id = cur.id, d = JSON.parse(JSON.stringify(pdata)); pnWrite(() => Store.savePanel(id, d)); }
@@ -3113,10 +3118,11 @@ ${text}
 /* ---- 手書き（全ページ）を画像にする：一問一答・テストの素材用 ---- */
 function inkCount() {
   if (!cur || !cur.pages) return strokes.length;
-  return cur.pages.reduce((a, p, i) => a + (i === pgi ? strokes.length : (inkByPage[p.id] || []).length), 0);
+  return cur.pages.reduce((a, p, i) => a + (EXAM_SCOPE && !EXAM_SCOPE.has(p.id) ? 0 : i === pgi ? strokes.length : (inkByPage[p.id] || []).length), 0);
 }
 async function inkImagesAll(maxPages = 4, only = null) {
   if (!cur) return [];
+  if (!only && EXAM_SCOPE) only = [...EXAM_SCOPE];
   capturePage();
   const out = [], k = U();
   for (const p of cur.pages) {
@@ -3387,6 +3393,17 @@ function examScopeText(useSrc) {
   if (useSrc && checkedSrcs().length) t += '\n\n――― 参考資料 ―――' + srcBundle(checkedSrcs(), 15000, 45000);
   return t;
 }
+// study.examPages（例「1-3, 5」。空欄ならすべて）→ ページ番号の配列
+function examPageNums() {
+  const total = cur && cur.pages ? cur.pages.length : 1, s = String(study.examPages || '').trim();
+  if (!s) return null;
+  const r = parsePages(s, total, 0);
+  return r.error || r.pages.length >= total ? null : r.pages;
+}
+function scopeIds() { const n = examPageNums(); return n ? new Set(n.map(k => cur.pages[k - 1].id)) : null; }
+function withScope(fn) { const prev = EXAM_SCOPE; EXAM_SCOPE = scopeIds(); try { return fn(); } finally { EXAM_SCOPE = prev; } }
+async function withScopeAsync(fn) { const prev = EXAM_SCOPE; EXAM_SCOPE = scopeIds(); try { return await fn(); } finally { EXAM_SCOPE = prev; } }
+const scopeLabel = () => { const n = EXAM_SCOPE ? examPageNums() : null; return n ? `（${pageRangeText(n)}ページ）` : ''; };
 const INK_EXAM_MIN = 30;   // 手書きを含めるとき、これだけの画数があれば文字数が少なくても作成できる
 function examReady(opt) { const len = examScopeText(opt.src).replace(/\s/g, '').length; return len >= EXAM_MIN_CHARS || (opt.ink && imgAI && inkCount() >= INK_EXAM_MIN); }
 async function examInk(opt) {
@@ -3395,7 +3412,8 @@ async function examInk(opt) {
   return inkImagesAll();
 }
 const examInkRule = imgs => imgs.length ? `- ${INK_NOTE} 手書き（添付画像）の内容も学習内容として出題範囲に含める。` : '';
-async function createExam(opt) {
+async function createExam(opt) { return withScopeAsync(() => createExam0(opt)); }
+async function createExam0(opt) {
   const text = examScopeText(opt.src);
   if (!examReady(opt)) { toast(`本番テストは学習内容が${EXAM_MIN_CHARS}字以上（または手書きを含める）で作成できます`); return; }
   let imgs; try { imgs = await examInk(opt); } catch (e) { imgs = []; }
@@ -3449,7 +3467,7 @@ ${text.slice(0, lite ? 30000 : 60000)}
   }
   if (!qs.length) { toast('試験問題を作成できませんでした'); return; }
   scalePoints(qs);
-  runExam({ id: uid('e'), title: ex.title || '本番テスト', limitMin: opt.timed ? opt.min : 0, questions: qs, answers: {}, kitems: items });
+  runExam({ id: uid('e'), title: (ex.title || '本番テスト') + scopeLabel(), limitMin: opt.timed ? opt.min : 0, questions: qs, answers: {}, kitems: items });
 }
 function normFlatQs(raw) {
   return (Array.isArray(raw) ? raw : []).filter(q => q && (q.question || isX(q.type)) && ['mc', 'tf', 'short', 'essay', 'calc', ...XF].includes(q.type)).map((q, i) => {
@@ -3702,6 +3720,8 @@ async function knowledgeItems(opt, imgs) {
   const text = examScopeText(opt.src);
   const sig = hashStr(text + '|' + (imgs.length ? inkCount() : 0));
   if (study.kitems && study.kitems.sig === sig && (study.kitems.items || []).length) return study.kitems.items;
+  const hit = (study.kcache || {})[sig];
+  if (hit && (hit.items || []).length) { study.kitems = { sig, at: hit.at, items: hit.items }; saveStudy(); return hit.items; }
   const chars = text.replace(/\s/g, '').length;
   const n = Math.max(12, Math.min(100, Math.round(chars / 80) + (imgs.length ? 10 : 0)));
   const words = maskItems().map(m => m.w);
@@ -3723,7 +3743,11 @@ ${text.slice(0, 60000)}
     .map(x => ({ term: String(x.term ?? '').trim(), kind: String(x.kind ?? '').trim(), fact: String(x.fact ?? '').trim(), imp: Math.max(1, Math.min(3, Number(x.imp) || 2)), sec: String(x.sec ?? '').trim() }))
     .filter(x => { const k = norm(x.term); if (!k || seen.has(k)) return false; seen.add(k); return true; })
     .slice(0, 200).map((x, i) => ({ id: 'K' + (i + 1), ...x }));
-  study.kitems = { sig, at: Date.now(), items }; saveStudy();
+  study.kitems = { sig, at: Date.now(), items };
+  study.kcache = study.kcache || {}; study.kcache[sig] = { at: study.kitems.at, items };
+  const keys = Object.keys(study.kcache).sort((a, b) => study.kcache[b].at - study.kcache[a].at);
+  for (const k of keys.slice(6)) delete study.kcache[k];
+  saveStudy();
   return items;
 }
 const kstatOf = x => (study.kstat || {})[norm(x.term)];
@@ -3799,7 +3823,7 @@ function knowledgeCard() {
   const K = study.kitems; if (!K || !(K.items || []).length) return null;
   const its = K.items.map(x => { const s = kstatOf(x); return { ...x, st: !s ? 'no' : s.last === 'o' ? 'ok' : 'ng', s }; });
   const ok = its.filter(x => x.st === 'ok'), ng = its.filter(x => x.st === 'ng'), no = its.filter(x => x.st === 'no');
-  const stale = K.sig !== hashStr(examScopeText(examOpt.src) + '|' + (examOpt.ink && imgAI && inkCount() ? inkCount() : 0));
+  const stale = withScope(() => K.sig !== hashStr(examScopeText(examOpt.src) + '|' + (examOpt.ink && imgAI && inkCount() ? inkCount() : 0)));
   const tbl = h('table', { class: 'stt' }, h('thead', null, h('tr', null, h('th', { text: '事項' }), h('th', { text: '内容' }), h('th', { text: '結果' }))),
     h('tbody', null, [...ng, ...no, ...ok].map(x => h('tr', null, h('td', { text: x.term }), h('td', { class: 'cm', text: x.fact }),
       h('td', { class: 'cm', style: 'white-space:nowrap', text: x.st === 'no' ? '未出題' : `${x.st === 'ok' ? '○' : '×'} ${x.s.c}/${x.s.n}` })))));
@@ -4084,7 +4108,8 @@ function renderPassage(text, style) {
   return box;
 }
 function figureBox(f) { if (!f || !(f.kind || f.chart || f.table || f.diagram)) return null; const b = h('div', { class: 'efig' }); renderSpec(b, f, null, null); return b; }
-async function createPartExam(opt) {
+async function createPartExam(opt) { return withScopeAsync(() => createPartExam0(opt)); }
+async function createPartExam0(opt) {
   if (!examReady(opt)) { toast(`本番テストは学習内容が${EXAM_MIN_CHARS}字以上（または手書きを含める）で作成できます`); return; }
   let imgs; try { imgs = await examInk(opt); } catch (e) { imgs = []; }
   const b0 = busy('題材を準備中…'); let relText = '';
@@ -4162,7 +4187,7 @@ ${lite ? scope.slice(0, 40000) : scope}`, { images: imgs.length ? imgs : undefin
   }
   if (!parts.length) { toast('試験問題を作成できませんでした。もう一度お試しください'); return; }
   scalePoints(parts.flatMap(p => p.questions));
-  runPartExam({ id: uid('e'), format: 'parts', title: (only ? '復習テスト：' : '') + (ex.title || '本番テスト'), limitMin: opt.timed ? opt.min : 0, parts, answers: {}, kitems: items });
+  runPartExam({ id: uid('e'), format: 'parts', title: (only ? '復習テスト：' : '') + (ex.title || '本番テスト') + scopeLabel(), limitMin: opt.timed ? opt.min : 0, parts, answers: {}, kitems: items });
 }
 function normParts(raw) {
   return (Array.isArray(raw) ? raw : []).map((p, pi) => {
@@ -4458,25 +4483,46 @@ function renderStudyTab(body) {
       h('button', { class: 'btn ai', text: needMask || needGen ? '✦ 問題を作って開始' : `開始（${pool}問から）`, disabled: (needMask || needGen) ? !sample : !pool, onclick: () => startQuiz(quizOpt) }),
       qf !== 'auto' && ready ? h('button', { class: 'bb ai', text: '✦ 白塗りの問題を作り直す', onclick: async () => { try { await buildBank(true); toast('問題を作り直しました'); renderPanel(); } catch (e) { aiError(e); } } }) : null));
   // 本番テスト
-  const len = examScopeText(examOpt.src).replace(/\s/g, '').length;
   body.append(h('div', { class: 'sec', text: '本番テスト' }));
+  const nPg = cur && cur.pages ? cur.pages.length : 1;
+  if (nPg >= 2) {
+    const pin = h('input', { type: 'text', value: study.examPages || '', placeholder: '例：1-3, 5（空欄ならすべてのページ）', style: 'flex:1;min-width:0;box-sizing:border-box;padding:7px 9px;font-size:15px' });
+    const hint = h('div', { class: 'cm', style: 'margin-top:4px' });
+    const showHint = () => {
+      const s = pin.value.trim(), r = s ? parsePages(s, nPg, 0) : { pages: null };
+      hint.style.color = r.error ? '#b4232a' : '';
+      hint.textContent = r.error ? r.error : !r.pages || r.pages.length >= nPg ? `すべてのページ（全 ${nPg} ページ）から出題します` : `${pageRangeText(r.pages)} ページから出題します（全 ${nPg} ページ。今は ${pgi + 1} ページ目）`;
+    };
+    const setPages = v => { study.examPages = v; saveStudy(); renderPanel(); };
+    let tm = 0;
+    pin.oninput = () => { showHint(); clearTimeout(tm); tm = setTimeout(() => { const s = pin.value.trim(); if (!s || !parsePages(s, nPg, 0).error) { study.examPages = s; saveStudy(); } }, 400); };
+    pin.onchange = () => { const s = pin.value.trim(); if (!s || !parsePages(s, nPg, 0).error) setPages(s); };
+    showHint();
+    const only = examPageNums(), isCur = only && only.length === 1 && only[0] === pgi + 1;
+    body.append(h('div', { class: 'cm', text: '出題範囲（ページ）' }), h('div', { class: 'row', style: 'flex-wrap:nowrap;gap:6px' }, pin), hint,
+      h('div', { class: 'row', style: 'margin:6px 0 8px;gap:6px' },
+        h('button', { class: 'bb' + (isCur ? ' on' : ''), text: `📄 今のページ（${pgi + 1}）だけ`, onclick: () => setPages(String(pgi + 1)) }),
+        pgi > 0 ? h('button', { class: 'bb', text: `1〜${pgi + 1} ページ`, title: '最初のページから今のページまで', onclick: () => setPages(`1-${pgi + 1}`) }) : null,
+        h('button', { class: 'bb' + (!only ? ' on' : ''), text: 'すべてのページ', onclick: () => setPages('') })));
+  }
+  const len = withScope(() => examScopeText(examOpt.src).replace(/\s/g, '').length);
   const minIn = h('input', { type: 'number', min: 1, max: 300, value: examOpt.min, style: 'width:90px', disabled: !examOpt.timed });
   const cTimed = h('input', { type: 'checkbox', checked: examOpt.timed }); cTimed.onchange = () => { examOpt.timed = cTimed.checked; minIn.disabled = !cTimed.checked; };
   minIn.oninput = () => { examOpt.min = Math.max(1, Math.min(300, parseInt(minIn.value) || 30)); };
   const cSrc = h('input', { type: 'checkbox', checked: examOpt.src, disabled: !checkedSrcs().length }); cSrc.onchange = () => { examOpt.src = cSrc.checked; renderPanel(); };
   const cFoc = h('input', { type: 'checkbox', checked: examOpt.focus, disabled: !items.length }); cFoc.onchange = () => { examOpt.focus = cFoc.checked; };
-  const nInk2 = inkCount();
+  const nInk2 = withScope(() => inkCount());
   const cInk = h('input', { type: 'checkbox', checked: examOpt.ink && !!nInk2 && imgAI, disabled: !nInk2 || !imgAI }); cInk.onchange = () => { examOpt.ink = cInk.checked; renderPanel(); };
   const nRel = relCount();
   const cRel = h('input', { type: 'checkbox', checked: examOpt.rel && !!nRel, disabled: !nRel }); cRel.onchange = () => { examOpt.rel = cRel.checked; };
-  const nHead = noteSections().filter(x => x.heading).length;
+  const nHead = withScope(() => noteSections().filter(x => x.heading).length);
   const cCross = h('input', { type: 'checkbox', checked: examOpt.cross && nHead >= 2, disabled: nHead < 2 }); cCross.onchange = () => { examOpt.cross = cCross.checked; };
   body.append(
-    h('div', { class: 'cm', style: 'margin-bottom:8px', text: `学習内容 ${len.toLocaleString()} 字` + (examOpt.ink && nInk2 && imgAI ? ` ＋ 手書き ${nInk2} 画` : '') + (!examReady(examOpt) ? `（${EXAM_MIN_CHARS}字以上、または手書き${INK_EXAM_MIN}画以上で作成できます）` : '') }),
+    h('div', { class: 'cm', style: 'margin-bottom:8px', text: `学習内容 ${len.toLocaleString()} 字` + (examOpt.ink && nInk2 && imgAI ? ` ＋ 手書き ${nInk2} 画` : '') + (!withScope(() => examReady(examOpt)) ? `（${EXAM_MIN_CHARS}字以上、または手書き${INK_EXAM_MIN}画以上で作成できます）` : '') + (examPageNums() ? `（${pageRangeText(examPageNums())}ページ）` : '') }),
     h('div', { class: 'row' }, h('label', { class: 'cm', style: 'display:flex;align-items:center;gap:4px' }, cTimed, '制限時間を設定する'), minIn, h('span', { class: 'cm', text: '分' })),
     h('div', { class: 'cm', style: 'margin-top:8px', text: '形式' }), segPick([['parts', '大問形式'], ['flat', '小問集合']], examOpt.fmt, k => { examOpt.fmt = k; renderPanel(); }),
     examOpt.fmt === 'parts' ? h('div', null,
-      h('div', { class: 'cm', style: 'margin-top:8px', text: (() => { const n = noteSections().filter(x => x.heading).length; return n ? `大問の区切り（本文の見出し ${n} 個）` : '大問の区切り（見出しがないため、内容のまとまりで自動的に分けます）'; })() }),
+      h('div', { class: 'cm', style: 'margin-top:8px', text: (() => { const n = nHead; return n ? `大問の区切り（本文の見出し ${n} 個）` : '大問の区切り（見出しがないため、内容のまとまりで自動的に分けます）'; })() }),
       segPick([[1, '見出し1つごと'], [2, '見出し2つごと']], examOpt.per, k => { examOpt.per = k; renderPanel(); }),
       h('label', { class: 'cm', style: 'display:block;margin-top:6px' }, cCross, ' 見出しをまたいだ大問を作る（複数の見出しの内容を横断して出題）'),
       h('div', { class: 'cm', style: 'margin-top:8px', text: '1つの大問の小問数（目安）' }), segPick([[3, '3問'], [4, '4問'], [5, '5問'], [6, '6問']], examOpt.qn, k => { examOpt.qn = k; renderPanel(); }))
@@ -4486,7 +4532,7 @@ function renderStudyTab(body) {
     h('div', { class: 'cm', style: 'margin-top:8px', text: '難易度' }), segPick([['basic', '基礎'], ['std', '標準'], ['adv', '発展']], examOpt.level, k => { examOpt.level = k; renderPanel(); }),
     h('div', { class: 'cm', style: 'margin-top:8px', text: '計算問題' }), segPick([['auto', '内容に応じて'], ['more', '多め'], ['none', '出さない']], examOpt.calc, k => { examOpt.calc = k; renderPanel(); }),
     h('div', { class: 'checks', style: 'margin-top:8px;flex-direction:column;gap:6px' }, h('label', null, cInk, `手書きも範囲に含める（${nInk2}画${imgAI ? '' : '・画像非対応のAIのため不可'}）`), h('label', null, cRel, nRel ? `関連内容タブの内容・Webページも題材に使う（${nRel}件。発展ほど多く使う）` : '関連内容タブの内容も題材に使う（関連内容タブで「関連内容を探す」を実行すると使えます）'), h('label', null, cSrc, `参考資料（Web・画像）も範囲に含める（${checkedSrcs().length}件）`), h('label', null, cFoc, '白塗りした語句を重点的に出題（オフ：ノート全体から均等に）')),
-    h('button', { class: 'btn ai', text: '✦ テストを作成して開始', disabled: !sample || !examReady(examOpt), onclick: () => examOpt.fmt === 'parts' ? createPartExam(examOpt) : createExam(examOpt) }));
+    h('button', { class: 'btn ai', text: '✦ テストを作成して開始' + (examPageNums() ? `（${pageRangeText(examPageNums())}ページ）` : ''), disabled: !sample || !withScope(() => examReady(examOpt)), onclick: () => examOpt.fmt === 'parts' ? createPartExam(examOpt) : createExam(examOpt) }));
   const kc = knowledgeCard();
   if (kc) body.append(h('div', { class: 'sec', text: '覚えるべき事項の定着状況' }), kc);
   if (study.exams.length) {
