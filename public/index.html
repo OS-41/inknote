@@ -2112,7 +2112,7 @@ function repairJSON(t) {
 }
 // 分量を減らして作り直す価値のある失敗か（出力が切れた・長すぎる・時間切れ・混雑以外の上流エラー）
 const retryLite = e => !!e && e.name !== 'AbortError' && !['aborted', 'cancelled', 'no_ai', 'not_granted', 'rate_limited', 'no_key', 'no_ai_selected', 'no_model', 'no_base', 'ai_auth'].includes(e.code)
-  && (e.code === 'bad_json' || /time ?out|timed out|時間|長すぎ|too long|context|token|5\d\d|upstream|応答/i.test(String(e.message || '')));
+  && (e.code === 'bad_json' || /time ?out|timed out|時間|長すぎ|too long|context|token|5\d\d|upstream|応答|connection|lost|network|disconnect|fetch|接続|切断|通信/i.test(String(e.message || e || '')));
 const LITE_RULE = '- 【分量を抑える】出力が長くなりすぎないよう、小問は合計12問程度まで、cloze は1題（空欄10個程度）まで、解説は各1文にする。知識項目はすべて問わなくてよい（残りは別に追加する）。';
 async function askJSON(prompt, { images, tier = 'default', label = 'AIが処理中…' } = {}) {
   if (!sample) throw { code: 'no_ai', message: 'AIが使えません（サーバーでAIが設定されていないか、ログインしていません）' };
@@ -3145,6 +3145,65 @@ async function inkImagesAll(maxPages = 4, only = null) {
   return out;
 }
 
+
+/* ---- 手書きの読み取り（ページごとに一度だけ文字に起こして保存し、テストや一問一答ではその文字を使う） ---- */
+var INK_TEXT_ON = false;   // テスト作成中だけ true：読み取った手書きを学習内容として渡す
+function inkSig(list) { return hashStr((list || []).map(s => `${s.t}${s.p.length},${s.p[0] || 0},${s.p[1] || 0},${s.p[s.p.length - 2] || 0}`).join(';')); }
+const inkTextOk = p => { const list = inkByPage[p.id] || []; return !!(list.length && p.inkText && p.inkText.sig === inkSig(list)); };
+// 読み取りがまだ・手書きが変わったページだけ読み取る。読み取れなかったページの数を返す
+async function ensureInkText(ids) {
+  if (!cur || !cur.pages || !sample || !imgAI) return ids.length;
+  capturePage();
+  const need = ids.map(id => cur.pages.find(p => p.id === id)).filter(p => p && (inkByPage[p.id] || []).length && !inkTextOk(p));
+  let failed = 0, k = 0;
+  for (const p of need) {
+    const n = cur.pages.indexOf(p) + 1;
+    k++;
+    let img;
+    try { [img] = await inkImagesAll(1, [p.id]); } catch { img = null; }
+    if (!img) { failed++; continue; }
+    try {
+      const r = await askJSON(`手書きノートの画像（${n}ページ）に書かれている内容を、そのまま文字に起こしてください。出力は JSON オブジェクトのみ。
+{"text":"読み取った内容"}
+- 書かれている順に、文・語句・箇条書き・表の内容をすべて書き起こす。要約や補足はしない。
+- 数式は $…$（LaTeX）で書く。図・矢印・囲みは（図：…）（→）のように短く表す。
+- 読めない字は〔?〕とする。`, { images: [img], tier: 'complex', label: `手書きを読み取り中…（${n}ページ・${k}/${need.length}）` });
+      const text = String(r.text || '').trim();
+      if (!text) { failed++; continue; }
+      p.inkText = { sig: inkSig(inkByPage[p.id]), text: text.slice(0, 20000), at: Date.now() };
+      markDirty('note');
+    } catch (e) {
+      if (e && (e.name === 'AbortError' || e.code === 'aborted' || e.code === 'cancelled')) throw e;
+      console.warn('ink transcribe', n, e); failed++;
+    }
+  }
+  return failed;
+}
+// 読み取った手書き（出題範囲のページだけ）
+function inkTextBlock() {
+  if (!INK_TEXT_ON || !cur || !cur.pages) return '';
+  const out = cur.pages.map((p, i) => ({ p, i })).filter(({ p }) => (!EXAM_SCOPE || EXAM_SCOPE.has(p.id)) && inkTextOk(p) && p.inkText.text)
+    .map(({ p, i }) => `【${i + 1}ページの手書き】\n${p.inkText.text}`);
+  return out.length ? `手書きの読み取り（学習者がペンで書いた内容。本文と同じく学習内容として扱う）:\n<<<\n${out.join('\n\n').slice(0, 30000)}\n>>>` : '';
+}
+function inkPageIds() { return cur && cur.pages ? cur.pages.filter(p => (!EXAM_SCOPE || EXAM_SCOPE.has(p.id)) && (inkByPage[p.id] || []).length).map(p => p.id) : []; }
+// 読み取り結果の確認・修正
+function showInkTexts() {
+  capturePage();
+  const pages = cur && cur.pages ? cur.pages.map((p, i) => ({ p, i })).filter(({ p }) => (inkByPage[p.id] || []).length) : [];
+  const box = h('div');
+  if (!pages.length) box.append(h('div', { class: 'cm', text: 'このノートには手書きがありません。' }));
+  for (const { p, i } of pages) {
+    const ok = inkTextOk(p);
+    const ta = h('textarea', { style: 'width:100%;box-sizing:border-box;min-height:90px;font:14px/1.5 inherit;padding:6px', placeholder: ok ? '' : 'まだ読み取っていません（または手書きが変わりました）' });
+    ta.value = p.inkText && p.inkText.text || '';
+    ta.oninput = () => { p.inkText = { sig: inkSig(inkByPage[p.id]), text: ta.value, at: Date.now(), edited: true }; markDirty('note'); };
+    box.append(h('div', { style: 'margin-bottom:10px' }, h('div', { class: 'cm', text: `${i + 1}ページ` + (ok ? (p.inkText.edited ? '（修正済み）' : `（${fmtDate(p.inkText.at)} に読み取り）`) : '（未読み取り）') }), ta));
+  }
+  const md = modal({ title: '手書きの読み取り結果', wide: true, body: h('div', null, h('div', { class: 'cm', style: 'margin-bottom:8px', text: 'テストや一問一答では、手書きの画像の代わりにこの文字を使います。読み間違いはここで直せます（手書きを書き足すと、そのページは読み取り直します）。' }), box),
+    actions: [{ label: '未読み取りのページを読み取る', onClick: async () => { md.close(); try { const f = await ensureInkText(inkPageIds()); toast(f ? `${f} ページを読み取れませんでした` : '手書きを読み取りました'); } catch (e) { aiError(e); } renderPanel(); } }, { label: '閉じる', cls: 'pri' }] });
+}
+
 /* ---- 一問一答：白塗り以外（ノート本文・手書き・参考資料）から自動で作る問題 ---- */
 const GEN_FROM = { text: '本文', ink: '手書き', src: '参考資料' };
 function genItems() {
@@ -3158,7 +3217,17 @@ function quizItemsFor(opt) {
 async function genQuiz(n, mat) {
   const parts = []; let images = [];
   if (mat.text) { const t = noteText(); if (t.replace(/\s/g, '').length > 20) parts.push(`ノート本文:\n<<<\n${t.slice(0, 40000)}\n>>>`); }
-  if (mat.ink && inkCount()) { if (imgAI) images = await inkImagesAll(); else toast('このサーバーのAIは画像に対応していないため、手書きは素材に使えません'); }
+  if (mat.ink && inkCount()) {
+    if (!imgAI) toast('このサーバーのAIは画像に対応していないため、手書きは素材に使えません');
+    else {
+      const ids = inkPageIds();
+      await ensureInkText(ids);
+      INK_TEXT_ON = true; const blk = inkTextBlock(); INK_TEXT_ON = false;
+      if (blk) parts.push(blk.replace('手書きの読み取り（', '手書きの読み取り（from は ink。'));
+      const missing = ids.filter(id => !inkTextOk(cur.pages.find(p => p.id === id)));
+      if (missing.length) images = await inkImagesAll(4, missing);
+    }
+  }
   if (mat.src && checkedSrcs().length) { const b = srcBundle(checkedSrcs(), 12000, 40000); if (b.trim()) parts.push(`参考資料:\n<<<${b}\n>>>`); }
   if (!parts.length && !images.length) { toast('出題の素材がありません（本文・手書き・参考資料のいずれかを選んでください）'); return 0; }
   const have = [...new Set([...genItems(), ...maskItems()].map(x => x.w))];
@@ -3402,21 +3471,26 @@ function examPageNums() {
 }
 function scopeIds() { const n = examPageNums(); return n ? new Set(n.map(k => cur.pages[k - 1].id)) : null; }
 function withScope(fn) { const prev = EXAM_SCOPE; EXAM_SCOPE = scopeIds(); try { return fn(); } finally { EXAM_SCOPE = prev; } }
-async function withScopeAsync(fn) { const prev = EXAM_SCOPE; EXAM_SCOPE = scopeIds(); try { return await fn(); } finally { EXAM_SCOPE = prev; } }
+async function withScopeAsync(fn) { const prev = EXAM_SCOPE; EXAM_SCOPE = scopeIds(); try { return await fn(); } finally { EXAM_SCOPE = prev; INK_TEXT_ON = false; } }
 const scopeLabel = () => { const n = EXAM_SCOPE ? examPageNums() : null; return n ? `（${pageRangeText(n)}ページ）` : ''; };
 const INK_EXAM_MIN = 30;   // 手書きを含めるとき、これだけの画数があれば文字数が少なくても作成できる
 function examReady(opt) { const len = examScopeText(opt.src).replace(/\s/g, '').length; return len >= EXAM_MIN_CHARS || (opt.ink && imgAI && inkCount() >= INK_EXAM_MIN); }
 async function examInk(opt) {
+  INK_TEXT_ON = false;
   if (!opt.ink || !inkCount()) return [];
   if (!imgAI) { toast('このサーバーのAIは画像に対応していないため、手書きは含められません'); return []; }
-  return inkImagesAll();
+  const ids = inkPageIds();
+  try { await ensureInkText(ids); } catch (e) { throw e; }
+  INK_TEXT_ON = true;
+  const missing = ids.filter(id => !inkTextOk(cur.pages.find(p => p.id === id)));
+  return missing.length ? inkImagesAll(4, missing) : [];
 }
-const examInkRule = imgs => imgs.length ? `- ${INK_NOTE} 手書き（添付画像）の内容も学習内容として出題範囲に含める。` : '';
+const examInkRule = imgs => [imgs.length ? `- ${INK_NOTE} 手書き（添付画像）の内容も学習内容として出題範囲に含める。` : '', inkTextBlock() ? '- 下の「手書きの読み取り」も学習内容として出題範囲に含める。\n' + inkTextBlock() : ''].filter(Boolean).join('\n');
 async function createExam(opt) { return withScopeAsync(() => createExam0(opt)); }
 async function createExam0(opt) {
   const text = examScopeText(opt.src);
   if (!examReady(opt)) { toast(`本番テストは学習内容が${EXAM_MIN_CHARS}字以上（または手書きを含める）で作成できます`); return; }
-  let imgs; try { imgs = await examInk(opt); } catch (e) { imgs = []; }
+  let imgs; try { imgs = await examInk(opt); } catch (e) { if (e && (e.name === 'AbortError' || e.code === 'aborted' || e.code === 'cancelled')) { aiError(e); return; } imgs = []; }
   const b0 = busy('題材を準備中…'); let relText = '';
   try { relText = await relMaterial(opt); } finally { b0.done(); }
   const words = opt.focus ? maskItems().map(m => m.w) : [];
@@ -3453,7 +3527,7 @@ ${text.slice(0, lite ? 30000 : 60000)}
 >>>${relText && !lite ? '\n' + relText : ''}`, { images: imgs.length ? imgs : undefined, tier: 'complex', label: lite ? '分量を減らして作り直し中…' : '本番テストを作成中…' });
     if (!normFlatQs(ex.questions).length && !lite) { console.warn('empty exam', ex); continue; }
     break;
-  } catch (e) { if (lite || !retryLite(e)) { aiError(e); return; } console.warn('exam retry', e); toast('テストの作成に失敗したため、分量を減らして作り直します', 4000); }
+  } catch (e) { if (lite || !retryLite(e)) { aiError(e); return; } console.warn('exam retry', e); toast(/connection|lost|network|接続|通信/i.test(String(e && e.message || '')) ? '接続が切れたため、分量を減らして作り直します' : 'テストの作成に失敗したため、分量を減らして作り直します', 4000); }
   const qs = normFlatQs(ex.questions);
   // 網羅：まだ問われていない知識項目があれば、追加の問題を作る
   if (items.length && opt.cover === 'all') {
@@ -3717,7 +3791,7 @@ function scalePoints(qs) {
 }
 // ---- 覚えるべき事項（知識項目）----
 async function knowledgeItems(opt, imgs) {
-  const text = examScopeText(opt.src);
+  const text = examScopeText(opt.src) + (inkTextBlock() ? '\n\n' + inkTextBlock() : '');
   const sig = hashStr(text + '|' + (imgs.length ? inkCount() : 0));
   if (study.kitems && study.kitems.sig === sig && (study.kitems.items || []).length) return study.kitems.items;
   const hit = (study.kcache || {})[sig];
@@ -4111,7 +4185,7 @@ function figureBox(f) { if (!f || !(f.kind || f.chart || f.table || f.diagram)) 
 async function createPartExam(opt) { return withScopeAsync(() => createPartExam0(opt)); }
 async function createPartExam0(opt) {
   if (!examReady(opt)) { toast(`本番テストは学習内容が${EXAM_MIN_CHARS}字以上（または手書きを含める）で作成できます`); return; }
-  let imgs; try { imgs = await examInk(opt); } catch (e) { imgs = []; }
+  let imgs; try { imgs = await examInk(opt); } catch (e) { if (e && (e.name === 'AbortError' || e.code === 'aborted' || e.code === 'cancelled')) { aiError(e); return; } imgs = []; }
   const b0 = busy('題材を準備中…'); let relText = '';
   try { relText = opt.only ? '' : await relMaterial(opt); } finally { b0.done(); }
   const only = Array.isArray(opt.only) && opt.only.length ? opt.only : null;
@@ -4171,7 +4245,7 @@ ${lite ? LITE_RULE : ''}
 ${lite ? scope.slice(0, 40000) : scope}`, { images: imgs.length ? imgs : undefined, tier: 'complex', label: lite ? '分量を減らして作り直し中…' : '大問形式のテストを作成中…' });
     if (!normParts(ex.parts).length && !lite) { console.warn('empty exam', ex); continue; }
     break;
-  } catch (e) { if (lite || !retryLite(e)) { aiError(e); return; } console.warn('exam retry', e); toast('テストの作成に失敗したため、分量を減らして作り直します', 4000); }
+  } catch (e) { if (lite || !retryLite(e)) { aiError(e); return; } console.warn('exam retry', e); toast(/connection|lost|network|接続|通信/i.test(String(e && e.message || '')) ? '接続が切れたため、分量を減らして作り直します' : 'テストの作成に失敗したため、分量を減らして作り直します', 4000); }
   let parts = normParts(ex.parts);
   // 網羅：まだ問われていない知識項目があれば、それを問う大問を追加する（第1問「基本事項の確認」として）
   if (items.length && (opt.cover === 'all' || only)) {
@@ -4531,7 +4605,9 @@ function renderStudyTab(body) {
     h('div', { class: 'cm', style: 'margin-top:2px', text: examOpt.cover === 'all' ? '本文から覚えるべき事項を洗い出し、すべてを一度は問います（問題数は目安より増えることがあります）。' : '重要な事項と、まだ出題されていない・間違えた事項を中心に出題します。' }),
     h('div', { class: 'cm', style: 'margin-top:8px', text: '難易度' }), segPick([['basic', '基礎'], ['std', '標準'], ['adv', '発展']], examOpt.level, k => { examOpt.level = k; renderPanel(); }),
     h('div', { class: 'cm', style: 'margin-top:8px', text: '計算問題' }), segPick([['auto', '内容に応じて'], ['more', '多め'], ['none', '出さない']], examOpt.calc, k => { examOpt.calc = k; renderPanel(); }),
-    h('div', { class: 'checks', style: 'margin-top:8px;flex-direction:column;gap:6px' }, h('label', null, cInk, `手書きも範囲に含める（${nInk2}画${imgAI ? '' : '・画像非対応のAIのため不可'}）`), h('label', null, cRel, nRel ? `関連内容タブの内容・Webページも題材に使う（${nRel}件。発展ほど多く使う）` : '関連内容タブの内容も題材に使う（関連内容タブで「関連内容を探す」を実行すると使えます）'), h('label', null, cSrc, `参考資料（Web・画像）も範囲に含める（${checkedSrcs().length}件）`), h('label', null, cFoc, '白塗りした語句を重点的に出題（オフ：ノート全体から均等に）')),
+    h('div', { class: 'checks', style: 'margin-top:8px;flex-direction:column;gap:6px' }, h('label', null, cInk, `手書きも範囲に含める（${nInk2}画${imgAI ? '' : '・画像非対応のAIのため不可'}）`),
+      nInk2 && imgAI ? (() => { const ids = withScope(() => inkPageIds()), okN = ids.filter(id => inkTextOk(cur.pages.find(p => p.id === id))).length;
+        return h('div', { class: 'cm', style: 'margin:-2px 0 0 22px' }, `手書きの読み取り：${okN} / ${ids.length} ページ保存済み（未読み取り・書き足したページだけ作成時に読み取ります） `, h('button', { class: 'bb', text: '読み取り結果', onclick: showInkTexts })); })() : null, h('label', null, cRel, nRel ? `関連内容タブの内容・Webページも題材に使う（${nRel}件。発展ほど多く使う）` : '関連内容タブの内容も題材に使う（関連内容タブで「関連内容を探す」を実行すると使えます）'), h('label', null, cSrc, `参考資料（Web・画像）も範囲に含める（${checkedSrcs().length}件）`), h('label', null, cFoc, '白塗りした語句を重点的に出題（オフ：ノート全体から均等に）')),
     h('button', { class: 'btn ai', text: '✦ テストを作成して開始' + (examPageNums() ? `（${pageRangeText(examPageNums())}ページ）` : ''), disabled: !sample || !withScope(() => examReady(examOpt)), onclick: () => examOpt.fmt === 'parts' ? createPartExam(examOpt) : createExam(examOpt) }));
   const kc = knowledgeCard();
   if (kc) body.append(h('div', { class: 'sec', text: '覚えるべき事項の定着状況' }), kc);
