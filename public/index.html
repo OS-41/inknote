@@ -3081,6 +3081,25 @@ const norm = s => kata2hira(String(s || '').normalize('NFKC').toLowerCase()).rep
 const shuffle = a => { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
 const rate = (c, n) => n ? Math.round(c / n * 100) : null;
 
+// 記述式専用の問題文（4択の問題文とは別に作る）
+const QW_RULE = '- qw は記述式で出すときの専用の問題文。選択肢があることを前提にしない（「次のうち」「どれか」「選べ」「最も適当なもの」「正しいもの」などを使わない）。「〜を何というか」「〜は何か」「〜を答えよ」のように、答えの語句を自分で書いて答える形にする。答えが一つに定まるよう、定義・特徴・時期・関係などの手がかりを具体的に入れる。答えの語句やそのヒントになる言い換えは含めない。';
+const okQw = (qw, w) => { qw = String(qw || '').trim(); return qw && !norm(qw).includes(norm(w)) ? qw : ''; };
+// 記述式の問題文がまだない問題（以前に作ったもの）は、出題の前にまとめて作る
+async function ensureWrittenQs(list) {
+  const need = list.map(it => ({ it, q: study.bank[it.mid] })).filter(x => x.q && !x.q.qw);
+  for (let i = 0; i < need.length; i += 40) {
+    const chunk = need.slice(i, i + 40);
+    const r = await askJSON(`次の一問一答の問題文は4択用です。それぞれについて、記述式（答えの語句を書かせる形）専用の問題文を作ってください。出力は JSON オブジェクトのみ。
+{"items":[{"mid":"…","qw":"記述式の問題文"}]}
+${QW_RULE}
+- 元の問題文・答え・解説の内容から外れない。
+- 数式は $…$（LaTeX）で書く。
+対象（mid / 4択用の問題文 / 答え / 解説）:
+${chunk.map(x => `- mid=${x.it.mid} / ${x.q.q} / 答え：${x.q.w} / ${x.q.expl || ''}`).join('\n')}`, { label: `記述式の問題文を準備中…（${Math.min(i + 40, need.length)}/${need.length}）` });
+    for (const y of (r.items || [])) { const x = chunk.find(c => c.it.mid === y.mid); const qw = x && okQw(y.qw, x.q.w); if (qw) x.q.qw = qw; }
+  }
+  if (need.length) saveStudy();
+}
 async function buildBank(force) {
   const items = maskItems();
   if (!items.length) { toast('白塗りモードで語句を隠してください'); return false; }
@@ -3090,9 +3109,10 @@ async function buildBank(force) {
   for (let i = 0; i < need.length; i += 30) {
     const chunk = need.slice(i, i + 30);
     const r = await askJSON(`あなたは学習用の一問一答を作る先生です。学習者がノートの中で暗記用に隠した語句それぞれについて、その語句が答えになる一問一答を作ってください。出力は JSON オブジェクトのみ。
-{"items":[{"mid":"…","question":"問題文","answer":"答え","choices":["選択肢1","選択肢2","選択肢3","選択肢4"],"explanation":"解説"}]}
+{"items":[{"mid":"…","question":"4択用の問題文","qw":"記述式用の問題文","answer":"答え","choices":["選択肢1","選択肢2","選択肢3","選択肢4"],"explanation":"解説"}]}
 ルール:
-- question は、ノートの内容に基づく自然な日本語の問いの文にする（穴埋めの文をそのまま写さない）。答えの語句やそのヒントになる言い換えを含めない。答えが一意に定まるようにする。
+- question は4択で出すときの問題文。ノートの内容に基づく自然な日本語の問いの文にする（穴埋めの文をそのまま写さない）。答えの語句やそのヒントになる言い換えを含めない。答えが一意に定まるようにする。
+${QW_RULE}
 - answer は隠された語句そのまま。
 - choices はちょうど4つ。そのうち1つは answer と完全に同じ文字列。残り3つは同じ種類のもっともらしい誤り（ノート中の他の語句や関連語でよい）。
 - explanation はノートの内容に基づく短い解説（1文）。ノートにないことは書かない。
@@ -3108,7 +3128,7 @@ ${text}
       let ch = Array.isArray(q.choices) ? [...new Set(q.choices.map(String))] : [];
       if (!ch.includes(it.w)) ch = [it.w, ...ch.filter(c => c !== it.w)];
       ch = ch.slice(0, 4);
-      study.bank[it.mid] = { w: it.w, q: String(q.question), choices: ch, expl: String(q.explanation || '') };
+      study.bank[it.mid] = { w: it.w, q: String(q.question), qw: okQw(q.qw, it.w), choices: ch, expl: String(q.explanation || '') };
     }
   }
   saveStudy();
@@ -3232,11 +3252,13 @@ async function genQuiz(n, mat) {
   if (!parts.length && !images.length) { toast('出題の素材がありません（本文・手書き・参考資料のいずれかを選んでください）'); return 0; }
   const have = [...new Set([...genItems(), ...maskItems()].map(x => x.w))];
   const r = await askJSON(`あなたは学習用の一問一答を作る先生です。与えられた素材から、覚えておくべき重要事項を ${n} 個選び、それぞれの一問一答を作ってください。出力は JSON オブジェクトのみ。
-{"items":[{"question":"問題文","answer":"答え","choices":["選択肢1","選択肢2","選択肢3","選択肢4"],"explanation":"解説","from":"text|ink|src"}]}
+{"items":[{"question":"4択用の問題文","qw":"記述式用の問題文","answer":"答え","choices":["選択肢1","選択肢2","選択肢3","選択肢4"],"explanation":"解説","from":"text|ink|src"}]}
 ルール:
 - 重要な用語・定義・人物・出来事・数値・公式・因果関係などを、素材全体からまんべんなく選ぶ。似た問題を重ねない。
 ${NUM_RULE.replace('出題する', '問いにする')}
 - 素材に書かれていることだけから出題し、答えが一意に定まるようにする。question に答えやそのヒントになる言い換えを含めない。
+- question は4択で出すときの問題文（選択肢を前提にしてよい）。
+${QW_RULE}
 - answer は短い語句（1語〜20字程度）。
 - choices はちょうど4つ。1つは answer と完全に同じ文字列、残り3つは同じ種類のもっともらしい誤り。
 - explanation は素材に基づく短い解説（1文）。
@@ -3254,7 +3276,7 @@ ${parts.join('\n')}`, { images: images.length ? images : undefined, tier: images
     let ch = Array.isArray(q.choices) ? [...new Set(q.choices.map(String))] : [];
     if (!ch.includes(w)) ch = [w, ...ch.filter(c => c !== w)];
     const id = uid('g'), from = GEN_FROM[q.from] ? q.from : 'text';
-    study.bank[id] = { w, q: String(q.question), choices: ch.slice(0, 4), expl: String(q.explanation || ''), gen: true };
+    study.bank[id] = { w, q: String(q.question), qw: okQw(q.qw, w), choices: ch.slice(0, 4), expl: String(q.explanation || ''), gen: true };
     study.gen.push({ id, w, from, at: Date.now() });
     added++;
   }
@@ -3289,6 +3311,7 @@ async function startQuiz(opt) {
   else if (opt.order === 'x') { pool = pool.filter(it => (study.stats[it.mid] || {}).chkLast === 'x' || ((study.stats[it.mid] || {}).n && (study.stats[it.mid].c / study.stats[it.mid].n) < 0.7)); if (!pool.length) { toast('×・苦手な語句はありません'); return; } pool = shuffle(pool); }
   else pool = shuffle(pool);
   pool = pool.slice(0, opt.count || pool.length);
+  if (opt.fmt !== 'mc') { try { await ensureWrittenQs(pool); } catch (e) { if (e && (e.name === 'AbortError' || e.code === 'aborted' || e.code === 'cancelled')) { aiError(e); return; } console.warn('written questions', e); } }
   const ses = { at: Date.now(), fmt: opt.fmt, n: 0, c: 0 };
   const ov = overlay('一問一答（' + (opt.fmt === 'mc' ? '4択' : '記述') + '）');
   let i = 0;
@@ -3309,7 +3332,7 @@ async function startQuiz(opt) {
     const it = pool[i], q = study.bank[it.mid];
     ov.right.textContent = `${i + 1} / ${pool.length}　正解 ${ses.c}`;
     ov.body.textContent = '';
-    const box = h('div', { class: 'qz' }, h('div', { class: 'qz-q', text: q.q }));
+    const box = h('div', { class: 'qz' }, h('div', { class: 'qz-q', text: opt.fmt === 'mc' ? q.q : (q.qw || q.q) }));
     const fb = h('div', { class: 'qz-fb' });
     const next = h('button', { class: 'btn pri hide', text: i + 1 < pool.length ? '次の問題 →' : '結果を見る', onclick: () => { i++; show(); } });
     const reveal = (ok, extra) => {
@@ -3474,6 +3497,31 @@ function withScope(fn) { const prev = EXAM_SCOPE; EXAM_SCOPE = scopeIds(); try {
 async function withScopeAsync(fn) { const prev = EXAM_SCOPE; EXAM_SCOPE = scopeIds(); try { return await fn(); } finally { EXAM_SCOPE = prev; INK_TEXT_ON = false; } }
 const scopeLabel = () => { const n = EXAM_SCOPE ? examPageNums() : null; return n ? `（${pageRangeText(n)}ページ）` : ''; };
 const INK_EXAM_MIN = 30;   // 手書きを含めるとき、これだけの画数があれば文字数が少なくても作成できる
+// 本番テストを作成できない理由（何が足りないか）。作成できるときは空の配列
+function examBlockers(opt) {
+  const out = [];
+  if (!sample) out.push(window.__inknote && window.__inknote.me ? 'AIが使えません。ログインしているか、サーバーのAI設定（または自分のAPIキー）を確認してください。' : 'AIが使えません。このページでAIの利用が許可されていない可能性があります（ページを開き直すと許可を求められることがあります）。');
+  const total = cur && cur.pages ? cur.pages.length : 1, ps = String(study.examPages || '').trim();
+  if (ps) { const r = parsePages(ps, total, 0); if (r.error) { out.push(`出題範囲のページ指定が正しくありません：${r.error}`); return out; } }
+  withScope(() => {
+    if (examReady(opt)) return;
+    const len = examScopeText(opt.src).replace(/\s/g, '').length, nInk = inkCount(), pn = examPageNums();
+    const where = pn ? `出題範囲（${pageRangeText(pn)}ページ）の` : '';
+    out.push(`学習内容が足りません：${where}本文${opt.src && checkedSrcs().length ? '・参考資料' : ''}が ${len} 字です（${EXAM_MIN_CHARS} 字以上必要。あと ${EXAM_MIN_CHARS - len} 字）。`);
+    if (nInk >= INK_EXAM_MIN && !opt.ink) out.push(`手書きが ${nInk} 画あります。「手書きも範囲に含める」をオンにすると作成できます。`);
+    else if (nInk >= INK_EXAM_MIN && !imgAI) out.push(`手書きが ${nInk} 画ありますが、今のAIは画像に対応していないため使えません。`);
+    else if (nInk > 0) out.push(`手書きは ${nInk} 画です（手書きだけで作るには ${INK_EXAM_MIN} 画以上必要）。`);
+    if (!opt.src && checkedSrcs().length) out.push(`参考資料（${checkedSrcs().length}件）を「参考資料（Web・画像）も範囲に含める」で加えると増やせます。`);
+    if (pn) out.push('出題範囲のページを広げる（「すべてのページ」など）と増やせます。');
+  });
+  return out;
+}
+function examBlockBox(opt) {
+  const bl = examBlockers(opt); if (!bl.length) return null;
+  return h('div', { class: 'card', style: 'margin-top:8px;border-color:#e7b3a8;background:#fdf1ee' },
+    h('div', { style: 'font-weight:700;color:#9b2c1f;margin-bottom:4px', text: '本番テストを作成できません' }),
+    h('ul', { style: 'margin:0;padding-left:18px;font-size:13.5px;line-height:1.6' }, bl.map(s => h('li', { text: s }))));
+}
 function examReady(opt) { const len = examScopeText(opt.src).replace(/\s/g, '').length; return len >= EXAM_MIN_CHARS || (opt.ink && imgAI && inkCount() >= INK_EXAM_MIN); }
 async function examInk(opt) {
   INK_TEXT_ON = false;
@@ -4608,7 +4656,7 @@ function renderStudyTab(body) {
     h('div', { class: 'checks', style: 'margin-top:8px;flex-direction:column;gap:6px' }, h('label', null, cInk, `手書きも範囲に含める（${nInk2}画${imgAI ? '' : '・画像非対応のAIのため不可'}）`),
       nInk2 && imgAI ? (() => { const ids = withScope(() => inkPageIds()), okN = ids.filter(id => inkTextOk(cur.pages.find(p => p.id === id))).length;
         return h('div', { class: 'cm', style: 'margin:-2px 0 0 22px' }, `手書きの読み取り：${okN} / ${ids.length} ページ保存済み（未読み取り・書き足したページだけ作成時に読み取ります） `, h('button', { class: 'bb', text: '読み取り結果', onclick: showInkTexts })); })() : null, h('label', null, cRel, nRel ? `関連内容タブの内容・Webページも題材に使う（${nRel}件。発展ほど多く使う）` : '関連内容タブの内容も題材に使う（関連内容タブで「関連内容を探す」を実行すると使えます）'), h('label', null, cSrc, `参考資料（Web・画像）も範囲に含める（${checkedSrcs().length}件）`), h('label', null, cFoc, '白塗りした語句を重点的に出題（オフ：ノート全体から均等に）')),
-    h('button', { class: 'btn ai', text: '✦ テストを作成して開始' + (examPageNums() ? `（${pageRangeText(examPageNums())}ページ）` : ''), disabled: !sample || !withScope(() => examReady(examOpt)), onclick: () => examOpt.fmt === 'parts' ? createPartExam(examOpt) : createExam(examOpt) }));
+    h('button', { class: 'btn ai', text: '✦ テストを作成して開始' + (examPageNums() ? `（${pageRangeText(examPageNums())}ページ）` : ''), disabled: !sample || !withScope(() => examReady(examOpt)), onclick: () => examOpt.fmt === 'parts' ? createPartExam(examOpt) : createExam(examOpt) }), examBlockBox(examOpt) || '');
   const kc = knowledgeCard();
   if (kc) body.append(h('div', { class: 'sec', text: '覚えるべき事項の定着状況' }), kc);
   if (study.exams.length) {
