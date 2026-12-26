@@ -112,6 +112,8 @@ main{flex:1;display:flex;min-height:0;position:relative}
 #body blockquote{margin:0;padding-left:.8em;border-left:3px solid var(--acc);color:#4a463f}
 #body ul,#body ol{margin:0;padding-left:1.6em}
 #body sup,#body sub{line-height:0}
+/* インデント：1段＝本文2文字分（縦書きでは上から下げる） */
+#body [data-ind="1"]{margin-inline-start:calc(var(--row)*1.2)}#body [data-ind="2"]{margin-inline-start:calc(var(--row)*2.4)}#body [data-ind="3"]{margin-inline-start:calc(var(--row)*3.6)}#body [data-ind="4"]{margin-inline-start:calc(var(--row)*4.8)}#body [data-ind="5"]{margin-inline-start:calc(var(--row)*6.0)}#body [data-ind="6"]{margin-inline-start:calc(var(--row)*7.2)}#body [data-ind="7"]{margin-inline-start:calc(var(--row)*8.4)}#body [data-ind="8"]{margin-inline-start:calc(var(--row)*9.6)}
 #body hr{border:none;border-top:1px dashed #9fb3c4;margin:calc(var(--row)/2 - .5px) 0}
 #body .blk{margin-top:calc(var(--row)/2);margin-bottom:calc(var(--row)/2)}
 #body .formula{font-family:"STIX Two Math","Times New Roman",serif;background:#f7f5ef;padding:0 8px;border-radius:6px}
@@ -588,6 +590,8 @@ body.drawing .cmark .clabel{pointer-events:none}
     <button class="tb" data-cmd="ul" title="箇条書き"><svg viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01" stroke-width="2.2"/></svg></button>
     <button class="tb" data-cmd="ol" title="番号付き"><svg viewBox="0 0 24 24"><path d="M10 6h10M10 12h10M10 18h10"/><path d="M4 5l1.5-1v5M3.5 13.5a1.5 1.5 0 1 1 2.5 1L3.5 17H6" stroke-width="1.4"/></svg></button>
     <button class="tb" data-cmd="quote" title="引用"><svg viewBox="0 0 24 24"><path d="M7 7h4v5c0 3-2 5-4 5M14 7h4v5c0 3-2 5-4 5"/></svg></button>
+    <button class="tb" data-cmd="outdent" title="インデントを戻す（Shift＋Tab）"><svg viewBox="0 0 24 24"><path d="M11 6h9M11 12h9M11 18h9M3 6h4M7 9l-3 3 3 3"/></svg></button>
+    <button class="tb" data-cmd="indent" title="インデント（Tab）"><svg viewBox="0 0 24 24"><path d="M11 6h9M11 12h9M11 18h9M3 6h4M4 9l3 3-3 3"/></svg></button>
     <button class="tb" data-cmd="hr" title="区切り線"><svg viewBox="0 0 24 24"><path d="M3 12h18" stroke-dasharray="3 3"/></svg></button>
     <button class="tb" id="bMath" title="数式（LaTeX）を挿入"><svg viewBox="0 0 24 24"><path d="M17 5H7l6 7-6 7h10"/></svg>数式</button>
     <button class="tb" id="bBreak" title="カーソル位置で改ページ（後ろの本文を次のページへ）"><svg viewBox="0 0 24 24"><path d="M5 4v5h14V4M5 20v-5h14v5"/><path d="M3 12h3M9 12h2M14 12h2M19 12h2"/></svg>改ページ</button>
@@ -1677,6 +1681,43 @@ function currentBlockTag() {
   let n = s.anchorNode; while (n && n !== bodyEl) { if (n.nodeType === 1 && /^(H1|H2|H3|BLOCKQUOTE|P|DIV)$/.test(n.tagName)) return n.tagName; n = n.parentNode; }
   return '';
 }
+/* ---- インデント：段落・見出し・引用・箇条書きの項目ごとに data-ind（0〜8段） ---- */
+const IND_MAX = 8, IND_SEL = 'p,h1,h2,h3,blockquote,li,div';
+function selBlocks() {
+  const s = getSelection(); if (!s.rangeCount) return [];
+  const r = s.getRangeAt(0); if (!bodyEl.contains(r.commonAncestorContainer)) return [];
+  const leaf = el => !el.closest('.blk') && el !== bodyEl && !el.querySelector(IND_SEL);
+  const out = [...bodyEl.querySelectorAll(IND_SEL)].filter(el => leaf(el) && r.intersectsNode(el));
+  if (out.length) return out;
+  // 段落に入っていない文字（本文の直下）は段落で包んでからインデントする
+  let n = r.startContainer; while (n && n.parentNode !== bodyEl) n = n.parentNode;
+  if (!n || (n.nodeType === 1 && n.closest('.blk'))) return [];
+  if (n.nodeType === 1 && n.matches(IND_SEL)) return [n];
+  const p = document.createElement('p'); n.parentNode.insertBefore(p, n); p.append(n); return [p];
+}
+function indentBlocks(d) {
+  const bs = selBlocks(); if (!bs.length) return false;
+  const s = getSelection(), keep = s.rangeCount ? s.getRangeAt(0).cloneRange() : null;
+  for (const b of bs) {
+    const v = Math.max(0, Math.min(IND_MAX, (parseInt(b.dataset.ind) || 0) + d));
+    if (v) b.dataset.ind = v; else b.removeAttribute('data-ind');
+  }
+  if (keep) { s.removeAllRanges(); s.addRange(keep); }
+  markDirty('note'); if (typeof relayout === 'function') relayout();
+  return true;
+}
+bodyEl.addEventListener('keydown', e => {
+  if (e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.target.closest && e.target.closest('.blk')) return;
+  if (e.key === 'Tab') { e.preventDefault(); indentBlocks(e.shiftKey ? -1 : 1); return; }
+  // 行頭で Backspace：インデントがあれば1段戻す
+  if (e.key === 'Backspace') {
+    const s = getSelection(); if (!s.rangeCount || !s.isCollapsed) return;
+    const bs = selBlocks(); if (bs.length !== 1 || !bs[0].dataset.ind) return;
+    const r = document.createRange(); r.selectNodeContents(bs[0]); r.setEnd(s.anchorNode, s.anchorOffset);
+    if (r.toString().replace(/\u200B/g, '') === '' && !r.cloneContents().querySelector('img,.math,.mask')) { e.preventDefault(); indentBlocks(-1); }
+  }
+});
 $$('#gKey [data-cmd]').forEach(b => {
   b.addEventListener('mousedown', e => e.preventDefault());
   b.addEventListener('click', () => {
@@ -1688,6 +1729,7 @@ $$('#gKey [data-cmd]').forEach(b => {
     else if (c === 'ul') document.execCommand('insertUnorderedList');
     else if (c === 'ol') document.execCommand('insertOrderedList');
     else if (c === 'hr') document.execCommand('insertHorizontalRule');
+    else if (c === 'indent' || c === 'outdent') { indentBlocks(c === 'indent' ? 1 : -1); return; }
     else document.execCommand(c);
     markDirty('note');
   });
