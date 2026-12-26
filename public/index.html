@@ -793,7 +793,7 @@ const Store = {
         else { console.warn('missing page parts', use.length, note.pageParts); toast('ノートの一部のページを読み込めませんでした'); }
       }
       this.pageParts[id] = note && note.pageParts > 0 ? note.pageParts : 0;
-      return { note, ink: parts.flatMap(p => p.s || []), srcs, panel, aux };
+      return { note, ink: parts.flatMap(p => p.s || []), srcs, panel, aux, inkRevs: parts.map(p => p.rev || null) };
     }
     let note = null, ink = [];
     try { note = JSON.parse(storageGet('inknote:n:' + id) || 'null'); } catch {}
@@ -805,7 +805,7 @@ const Store = {
     return { note, ink, srcs, panel, aux };
   },
   async saveNote(n) {
-    const body = { kind: 'note', id: n.id, title: n.title, subtitle: n.subtitle, no: n.no || '', date: n.date || '', body: n.body, pages: n.pages || null, imasks: n.imasks || [], pad: n.pad || 0, rule: n.rule || 6, created: n.created, updated: n.updated };
+    const body = { kind: 'note', id: n.id, title: n.title, subtitle: n.subtitle, no: n.no || '', date: n.date || '', body: n.body, pages: n.pages || null, imasks: n.imasks || [], pad: n.pad || 0, rule: n.rule || 6, created: n.created, updated: n.updated, rev: n.rev || null, inkRev: n.inkRev || null, delPages: n.delPages || {} };
     if (this.mode === 'cloud') {
       // 1つのドキュメントには上限（Cloudflare 約1MB・Firestore 1MiB）があるため、大きいノートはページを分けて保存する
       const prev = this.pageParts[n.id] || 0;
@@ -822,7 +822,7 @@ const Store = {
         c.push(p); size += len;
       }
       if (c.length) chunks.push(c);
-      for (let i = 0; i < chunks.length; i++) await retry(() => this.col.doc(n.id + '~pg' + i).set({ kind: 'pages', note: n.id, part: i, p: chunks[i] }));
+      for (let i = 0; i < chunks.length; i++) await retry(() => this.col.doc(n.id + '~pg' + i).set({ kind: 'pages', note: n.id, part: i, p: chunks[i], rev: n.rev || null }));
       await retry(() => this.col.doc(n.id).set({ ...body, body: '', pages: null, pageParts: chunks.length }));
       for (let i = chunks.length; i < prev; i++) await retry(() => this.col.doc(n.id + '~pg' + i).delete());
       this.pageParts[n.id] = chunks.length; return;
@@ -833,7 +833,7 @@ const Store = {
     if (i >= 0) idx[i] = meta; else idx.push(meta);
     storageSet('inknote:index', JSON.stringify(idx));
   },
-  async saveInk(id, strokes) {
+  async saveInk(id, strokes, rev = null) {
     if (this.mode === 'cloud') {
       const chunks = []; let curC = [], size = 0;
       for (const s of strokes) {
@@ -843,7 +843,7 @@ const Store = {
       }
       if (curC.length) chunks.push(curC);
       for (let i = 0; i < chunks.length; i++) {
-        await retry(() => this.col.doc(id + '~ink' + i).set({ kind: 'ink', note: id, part: i, s: chunks[i] }));
+        await retry(() => this.col.doc(id + '~ink' + i).set({ kind: 'ink', note: id, part: i, s: chunks[i], rev }));
       }
       const prev = this.inkParts[id] || 0;
       for (let i = chunks.length; i < prev; i++) await retry(() => this.col.doc(id + '~ink' + i).delete());
@@ -918,6 +918,7 @@ function setStatus(t) { $('#status').textContent = t; }
 function markDirty(kind) {
   if (!cur) return;
   if (kind === 'ink') dirtyI = true; else dirtyN = true;
+  if (typeof bumpPage === 'function') bumpPage(kind);
   cur.updated = Date.now();
   setStatus('編集中…');
   clearTimeout(saveTimer); saveTimer = setTimeout(flush, 1200);
@@ -930,9 +931,13 @@ function flush() {
   const snapInk = doI ? flatInk() : null;
   dirtyN = dirtyI = false;
   setStatus('保存中…');
+  const rev = Date.now().toString(36) + CLIENT;
   saveChain = saveChain.then(async () => {
-    if (snapNote) { await Store.saveNote(snapNote); updateMeta(snapNote); }
-    if (snapInk) { await Store.saveInk(n.id, snapInk); if (!snapNote) await Store.saveNote({ ...snapNoteFallback(n) }); }
+    if (snapInk) { await Store.saveInk(n.id, snapInk, rev); n.inkRev = rev; }
+    const sn = snapNote || snapNoteFallback(n);
+    sn.rev = rev; sn.inkRev = n.inkRev || null; sn.delPages = n.delPages || {};
+    await Store.saveNote(sn); updateMeta(sn);
+    await writeHead(sn, rev).catch(e => console.warn('head', e));
     setStatus('保存済み ✓');
   }).catch(e => {
     console.error(e);
@@ -949,6 +954,129 @@ function snapNoteFallback_old(n) {
 }
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flush(); });
 window.addEventListener('pagehide', () => flush());
+
+
+/* ========== 複数の機器での同期 ==========
+   保存のたびに小さな「見出し」ドキュメント（id~head）を書き、ほかの機器はそれを数秒ごとに確かめる。
+   変わっていたらノートを読み直し、ページごとに新しい方を採用して合わせる（ページの本文と手書きは別々に比べる）。
+   同じページを同時に書き換えた場合は、あとから書いた方が残る。 */
+const CLIENT = Math.random().toString(36).slice(2, 10);
+let syncSeen = {}, syncBusy = false, syncTimer = 0, listTimer = 0, headsKnown = new Set();
+const lastEdit = {};   // ページ id → この機器で最後に編集した時刻
+const gOf = d => d.g || 'p0';
+function syncOn() { return Store.mode === 'cloud' && Store.col; }
+function bumpPage(kind) {
+  const p = pageObj(); if (!p) return;
+  const t = Date.now(); lastEdit[p.id] = t;
+  if (kind === 'ink') p.imt = t; else p.mt = t;
+}
+async function writeHead(n, rev) {
+  if (!syncOn()) return;
+  syncSeen[n.id] = rev;
+  await retry(() => Store.col.doc(n.id + '~head').set({ kind: 'head', note: n.id, rev, by: CLIENT, updated: n.updated || Date.now(), title: n.title || '', subtitle: n.subtitle || '' }));
+}
+// 開いているノートが、ほかの機器で更新されていないか確かめる
+async function syncCheck() {
+  if (!syncOn() || !cur || syncBusy || document.visibilityState !== 'visible') return;
+  const id = cur.id;
+  let hd;
+  try { const s = await Store.col.doc(id + '~head').get(); hd = s.exists ? s.data() : null; } catch { return; }
+  if (!hd || !cur || cur.id !== id || hd.rev === syncSeen[id] || hd.by === CLIENT) { if (hd && hd.by === CLIENT) syncSeen[id] = hd.rev; return; }
+  syncBusy = true;
+  try { await syncPull(id, hd.rev); } catch (e) { console.warn('sync', e); } finally { syncBusy = false; }
+}
+async function syncPull(id, rev, tries = 0) {
+  await saveChain.catch(() => {});
+  const r = await Store.load(id);
+  if (!cur || cur.id !== id || !r.note) return;
+  // 保存の途中を読んだ（手書きの版が本文と合わない）ときは、少し待って読み直す
+  if (r.note.inkRev && r.inkRevs && r.inkRevs.some(x => x && x !== r.note.inkRev) && tries < 3) { await sleep(1500); return syncPull(id, rev, tries + 1); }
+  ensurePages(r.note);
+  mergeRemote(r);
+  syncSeen[id] = r.note.rev || rev;
+}
+function mergeRemote(r) {
+  capturePage();
+  const rn = r.note, now = Date.now();
+  const rInk = {}; for (const s of r.ink || []) { const g = s.g || rn.pages[0].id; (rInk[g] = rInk[g] || []).push(s); }
+  const del = { ...(rn.delPages || {}) };
+  for (const [k, v] of Object.entries(cur.delPages || {})) if (!del[k] || del[k] < v) del[k] = v;
+  const L = new Map(cur.pages.map(p => [p.id, p])), R = new Map(rn.pages.map(p => [p.id, p]));
+  const touching = id => (now - (lastEdit[id] || 0) < 4000) || (live && pageObj() && pageObj().id === id);
+  let localWins = false, curChanged = false;
+  const out = [], ink = {}, masks = [];
+  const keepMasks = (src, pid) => (src.imasks || []).filter(d => gOf(d) === pid);
+  const order = rn.pages.map(p => p.id);
+  // この機器にだけあるページは、この機器での直前のページの後ろに入れる
+  cur.pages.forEach((p, i) => { if (!R.has(p.id) && !order.includes(p.id)) { const prev = i > 0 ? cur.pages[i - 1].id : null; const at = prev ? order.indexOf(prev) : -1; order.splice(at + 1, 0, p.id); } });
+  for (const id of order) {
+    const lp = L.get(id), rp = R.get(id);
+    const lt = lp ? Math.max(lp.mt || 0, lp.imt || 0) : 0, rt = rp ? Math.max(rp.mt || 0, rp.imt || 0) : 0;
+    if (del[id] && del[id] >= Math.max(lt, rt)) { if (lp && !rp) localWins = true; if (lp && pageObj() && pageObj().id === id) curChanged = true; continue; }
+    if (!rp) { out.push(lp); ink[id] = inkByPage[id] || []; masks.push(...keepMasks(cur, id)); localWins = true; continue; }
+    if (!lp) { out.push(rp); ink[id] = rInk[id] || []; masks.push(...keepMasks(rn, id)); continue; }
+    const hold = touching(id);
+    const useLT = hold || (lp.mt || 0) >= (rp.mt || 0), useLI = hold || (lp.imt || 0) >= (rp.imt || 0);
+    const page = useLT ? { ...lp } : { ...rp };
+    page.imt = useLI ? (lp.imt || 0) : (rp.imt || 0);
+    out.push(page);
+    ink[id] = useLI ? (inkByPage[id] || []) : (rInk[id] || []);
+    masks.push(...keepMasks(useLT ? cur : rn, id));
+    if ((useLT && (lp.mt || 0) > (rp.mt || 0)) || (useLI && (lp.imt || 0) > (rp.imt || 0))) localWins = true;
+    if (pageObj() && pageObj().id === id && (!useLT || !useLI)) curChanged = true;
+  }
+  if (!out.length) return;
+  // 反映
+  const curId = curPid(), oldPgi = pgi, sc = scroller.scrollTop;
+  const changed = JSON.stringify(out) !== JSON.stringify(cur.pages) || out.some(p => (ink[p.id] || []) !== (inkByPage[p.id] || []));
+  cur.pages = out; cur.delPages = del; cur.imasks = masks;
+  if ((rn.updated || 0) > (cur.updated || 0)) { cur.rule = rn.rule || cur.rule; cur.updated = rn.updated; }
+  cur.inkRev = rn.inkRev || cur.inkRev;
+  inkByPage = {}; for (const p of cur.pages) inkByPage[p.id] = ink[p.id] || [];
+  let i = cur.pages.findIndex(p => p.id === curId);
+  if (i < 0) { i = Math.min(oldPgi, cur.pages.length - 1); curChanged = true; }
+  pgi = i; strokes = inkByPage[curPid()];
+  // 参考資料・演習の記録
+  if (Array.isArray(r.srcs)) { const ids = new Set(r.srcs.map(s => s.id)); srcs = [...r.srcs, ...srcs.filter(s => !ids.has(s.id) && (s.added || 0) > now - 15000)]; }
+  const rs = r.aux && r.aux.study;
+  if (rs && (rs.upd || 0) > (study.upd || 0)) study = Object.assign(emptyStudy(), rs);
+  if (curChanged) { undoStack = []; redoStack = []; fillPaper(); scroller.scrollTop = sc; } else { updatePager(); redrawAll(); if (typeof syncImasks === 'function') syncImasks(); }
+  renderList();
+  if (typeof activeTab !== 'undefined' && activeTab) renderPanel();
+  if (changed) { setStatus('ほかの機器の変更を反映 ✓'); toast('ほかの機器での変更を反映しました', 2500); }
+  // この機器の変更が残っていれば保存して、ほかの機器にも届ける
+  if (localWins) { dirtyN = dirtyI = true; clearTimeout(saveTimer); saveTimer = setTimeout(flush, 600); }
+}
+// ノート一覧：ほかの機器で作った・名前を変えた・削除したノートを反映する
+async function syncList() {
+  if (!syncOn() || document.visibilityState !== 'visible') return;
+  let heads;
+  try { heads = (await Store.col.where('kind', '==', 'head').get()).docs.map(d => d.data()).filter(Boolean); } catch { return; }
+  let dirty = false;
+  const seen = new Set();
+  for (const hd of heads) {
+    seen.add(hd.note);
+    const m = notes.find(x => x.id === hd.note);
+    if (!m) { if (hd.by !== CLIENT) { notes.push({ id: hd.note, title: hd.title, subtitle: hd.subtitle, updated: hd.updated }); dirty = true; } }
+    else if ((hd.updated || 0) > (m.updated || 0) && !(cur && cur.id === hd.note)) { m.title = hd.title; m.subtitle = hd.subtitle; m.updated = hd.updated; dirty = true; }
+  }
+  for (const id of [...headsKnown]) if (!seen.has(id)) {
+    const i = notes.findIndex(x => x.id === id);
+    if (i >= 0 && !(cur && cur.id === id)) { notes.splice(i, 1); dirty = true; }
+    else if (cur && cur.id === id) toast('このノートはほかの機器で削除されました（編集を続けると、もう一度保存されます）', 6000);
+  }
+  headsKnown = seen;
+  if (dirty) renderList();
+}
+function syncStart() {
+  clearInterval(syncTimer); clearInterval(listTimer);
+  if (!syncOn()) return;
+  syncTimer = setInterval(syncCheck, 4000);
+  listTimer = setInterval(syncList, 20000);
+  syncList();
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { syncCheck(); syncList(); } });
+window.addEventListener('focus', () => { syncCheck(); });
 
 /* ========== notes list ========== */
 function updateMeta(n) {
@@ -1058,6 +1186,7 @@ async function mergeNotes(ids, title, delOrig) {
     const note = { id: uid('n'), title: p0.title || '', subtitle: p0.subtitle || '', no: p0.no || '', date: p0.date || '', body: p0.body, pages, imasks, pad: p0.pad || 0, rule: rules[0], created: now, updated: now };
     await Store.saveNote(note);
     await Store.saveInk(note.id, ink);
+    await writeHead(note, Date.now().toString(36) + CLIENT).catch(() => {});
     for (const s of ss) await Store.saveSource(note.id, s);
     nid = note.id;
     notes.push({ id: note.id, title: note.title, subtitle: note.subtitle, updated: now });
@@ -1106,6 +1235,7 @@ async function openNote(id) {
     const { note, ink, srcs: ss, panel, aux } = await Store.load(id);
     if (!note) { toast('ノートを読み込めませんでした'); return; }
     cur = note; ensurePages(cur); pgi = 0; groupInk(Array.isArray(ink) ? ink : []);
+    syncSeen[note.id] = note.rev || null;
     strokes = inkByPage[firstPid()];
     srcs = Array.isArray(ss) ? ss : []; pdata = panel || { rel: null, sum: null, comp: null };
     study = Object.assign(emptyStudy(), (aux && aux.study) || {});
@@ -1161,7 +1291,7 @@ const pageObj = () => (cur && Array.isArray(cur.pages)) ? cur.pages[pgi] : null;
 const curPid = () => (pageObj() || {}).id || 'p0';
 const firstPid = () => (cur && cur.pages && cur.pages[0]) ? cur.pages[0].id : 'p0';
 const todayStr = () => { const d = new Date(); return `${d.getFullYear()}.${d.getMonth() + 1}.${d.getDate()}`; };
-const newPageObj = (body) => ({ id: uid('p'), title: '', subtitle: '', no: '', date: todayStr(), body: body || '<p><br></p>', pad: 0 });
+const newPageObj = (body) => ({ id: uid('p'), title: '', subtitle: '', no: '', date: todayStr(), body: body || '<p><br></p>', pad: 0, mt: Date.now() });
 function ensurePages(n) {
   if (!Array.isArray(n.pages) || !n.pages.length) n.pages = [{ id: 'p0', title: n.title || '', subtitle: n.subtitle || '', no: n.no || '', date: n.date || '', body: n.body || '<p><br></p>', pad: n.pad || 0 }];
 }
@@ -1242,6 +1372,7 @@ function deletePage() {
   const md = modal({ title: 'ページを削除', body: h('div', { text: `${pgi + 1}ページ目（本文・手書き・白塗り）を削除します。この操作は取り消せません。` }), actions: [{ label: 'キャンセル' }, { label: '削除する', cls: 'pri', onClick: () => {
     md.close();
     const p = cur.pages[pgi];
+    cur.delPages = { ...(cur.delPages || {}), [p.id]: Date.now() };
     cur.pages.splice(pgi, 1); delete inkByPage[p.id];
     cur.imasks = (cur.imasks || []).filter(d => (d.g || 'p0') !== p.id && !(p.id === 'p0' && !d.g));
     const to = Math.max(0, pgi - 1); pgi = -1;   // goPage で必ず読み直す
@@ -2604,6 +2735,7 @@ function saveStudy() {
   if (!cur) return;
   clearTimeout(studyT);
   const id = cur.id;
+  study.upd = Date.now();
   studyT = setTimeout(() => { const d = JSON.parse(JSON.stringify(study)); pnWrite(() => Store.saveAux(id, 'study', d)); }, 700);
 }
 const masksInBody = () => $$('.mask', bodyEl);
@@ -5853,6 +5985,7 @@ $('#bkIn').addEventListener('change', e => { const f = e.target.files[0]; if (f)
   else newNote();
   renderList();
   updateAIButtons();
+  syncStart();
 })();
 </script>
 </body>
