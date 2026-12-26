@@ -104,6 +104,9 @@ main{flex:1;display:flex;min-height:0;position:relative}
 #body{font-size:calc(var(--row)*.6);line-height:var(--row);outline:none;min-height:calc(var(--row)*14)}
 #body.ph::before{content:"本文を入力…（ペンやマーカーで手書きもできます）";position:absolute;top:0;left:0;color:#bfc6cd;pointer-events:none}
 #body p,#body > div{margin:0}
+/* 大見出し：2行分の高さ・太字・左の帯と下線マーカーで目立たせる（罫線の行にそろえる） */
+#body h1{font-size:1.6em;font-weight:800;line-height:calc(var(--row)*2);margin:0;padding:0 .35em;color:#1d3f73;letter-spacing:.02em;background:linear-gradient(transparent 64%,rgba(47,95,168,.16) 64%,rgba(47,95,168,.16) 90%,transparent 90%);box-shadow:inset 5px 0 0 #2f5fa8}
+#paper.vert #body h1{padding:.35em 0;box-shadow:inset 0 5px 0 #2f5fa8;background:linear-gradient(to left,transparent 10%,rgba(47,95,168,.16) 10%,rgba(47,95,168,.16) 36%,transparent 36%)}
 #body h2{font-size:1.25em;line-height:var(--row);margin:0}
 #body h3{font-size:1.12em;line-height:var(--row);margin:0}
 #body blockquote{margin:0;padding-left:.8em;border-left:3px solid var(--acc);color:#4a463f}
@@ -576,6 +579,7 @@ body.drawing .cmark .clabel{pointer-events:none}
     <button class="tb" data-cmd="bold" title="太字"><b>B</b></button>
     <button class="tb" data-cmd="italic" title="斜体"><i>I</i></button>
     <button class="tb" data-cmd="underline" title="下線"><u>U</u></button>
+    <button class="tb" data-cmd="h1" title="大見出し（見出しより大きく目立つ）" style="font-weight:800">大見出し</button>
     <button class="tb" data-cmd="h2" title="見出し">見出し</button>
     <button class="tb" data-cmd="ul" title="箇条書き"><svg viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01" stroke-width="2.2"/></svg></button>
     <button class="tb" data-cmd="ol" title="番号付き"><svg viewBox="0 0 24 24"><path d="M10 6h10M10 12h10M10 18h10"/><path d="M4 5l1.5-1v5M3.5 13.5a1.5 1.5 0 1 1 2.5 1L3.5 17H6" stroke-width="1.4"/></svg></button>
@@ -1665,7 +1669,7 @@ function restoreRange() {
 }
 function currentBlockTag() {
   const s = getSelection(); if (!s.rangeCount) return '';
-  let n = s.anchorNode; while (n && n !== bodyEl) { if (n.nodeType === 1 && /^(H2|H3|BLOCKQUOTE|P|DIV)$/.test(n.tagName)) return n.tagName; n = n.parentNode; }
+  let n = s.anchorNode; while (n && n !== bodyEl) { if (n.nodeType === 1 && /^(H1|H2|H3|BLOCKQUOTE|P|DIV)$/.test(n.tagName)) return n.tagName; n = n.parentNode; }
   return '';
 }
 $$('#gKey [data-cmd]').forEach(b => {
@@ -1673,7 +1677,8 @@ $$('#gKey [data-cmd]').forEach(b => {
   b.addEventListener('click', () => {
     restoreRange();
     const c = b.dataset.cmd;
-    if (c === 'h2') document.execCommand('formatBlock', false, currentBlockTag() === 'H2' ? 'p' : 'h2');
+    if (c === 'h1') document.execCommand('formatBlock', false, currentBlockTag() === 'H1' ? 'p' : 'h1');
+    else if (c === 'h2') document.execCommand('formatBlock', false, currentBlockTag() === 'H2' ? 'p' : 'h2');
     else if (c === 'quote') document.execCommand('formatBlock', false, currentBlockTag() === 'BLOCKQUOTE' ? 'p' : 'blockquote');
     else if (c === 'ul') document.execCommand('insertUnorderedList');
     else if (c === 'ol') document.execCommand('insertOrderedList');
@@ -4271,14 +4276,14 @@ let quizOpt = { fmt: 'mc', order: 'weak', count: 10, from: null, mat: { text: tr
 /* ---- 本番テスト（大問形式） ---- */
 const FMT_LABEL = { bank: '語群選択', mc: '4択', tf: '正誤', short: '記述（語句）', essay: '記述（文章）', calc: '計算', ...XF_LABEL };
 const KANA = 'アイウエオカキクケコ'.split('');
-// 本文を見出し（h2/h3）ごとに区切る
+// 本文を見出し（h1/h2/h3）ごとに区切る
 function noteSections() {
   const secs = [];
   for (const { root, live, p } of pageRoots()) {
     const ptitle = live ? titleEl.innerText.trim() : (p.title || '');
     let cur0 = { heading: ptitle, text: '' };
     for (const n of root.children) {
-      if (n.matches && n.matches('h2,h3')) { if (cur0.text.trim()) secs.push(cur0); cur0 = { heading: n.textContent.trim(), text: '' }; continue; }
+      if (n.matches && n.matches('h1,h2,h3')) { if (cur0.text.trim()) secs.push(cur0); cur0 = { heading: n.textContent.trim(), text: '' }; continue; }
       if (n.classList && n.classList.contains('blk')) { if (live) { const c = n.cloneNode(true); c.querySelectorAll('.blk-head,button').forEach(x => x.remove()); cur0.text += c.innerText.trim() + '\n'; } }
       else { const tx = n.cloneNode(true); if (tx.querySelectorAll) tx.querySelectorAll('.corrfix').forEach(x => x.remove()); cur0.text += (tx.textContent || '') + '\n'; }
     }
