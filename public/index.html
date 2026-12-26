@@ -3248,7 +3248,7 @@ async function ensureWrittenQs(list) {
   const need = list.map(it => ({ it, q: study.bank[it.mid] })).filter(x => x.q && !x.q.qw);
   for (let i = 0; i < need.length; i += 40) {
     const chunk = need.slice(i, i + 40);
-    const r = await askJSON(`次の一問一答の問題文は4択用です。それぞれについて、記述式（答えの語句を書かせる形）専用の問題文を作ってください。出力は JSON オブジェクトのみ。
+    const r = await askJSON(`次の一問一答の問題文は4択用です。それぞれについて、記述式（答えの語句を書かせる形）専用の問題文を作ってください。出力は JSON オブジェクトのみ。${studyRule('一問一答の作成')}
 {"items":[{"mid":"…","qw":"記述式の問題文"}]}
 ${QW_RULE}
 - 元の問題文・答え・解説の内容から外れない。
@@ -3267,7 +3267,7 @@ async function buildBank(force) {
   const text = noteText().slice(0, 20000);
   for (let i = 0; i < need.length; i += 30) {
     const chunk = need.slice(i, i + 30);
-    const r = await askJSON(`あなたは学習用の一問一答を作る先生です。学習者がノートの中で暗記用に隠した語句それぞれについて、その語句が答えになる一問一答を作ってください。出力は JSON オブジェクトのみ。
+    const r = await askJSON(`あなたは学習用の一問一答を作る先生です。学習者がノートの中で暗記用に隠した語句それぞれについて、その語句が答えになる一問一答を作ってください。出力は JSON オブジェクトのみ。${studyRule('一問一答の作成')}
 {"items":[{"mid":"…","question":"4択用の問題文","qw":"記述式用の問題文","answer":"答え","choices":["選択肢1","選択肢2","選択肢3","選択肢4"],"explanation":"解説"}]}
 ルール:
 - question は4択で出すときの問題文。ノートの内容に基づく自然な日本語の問いの文にする（穴埋めの文をそのまま写さない）。答えの語句やそのヒントになる言い換えを含めない。答えが一意に定まるようにする。
@@ -3410,7 +3410,7 @@ async function genQuiz(n, mat) {
   if (mat.src && checkedSrcs().length) { const b = srcBundle(checkedSrcs(), 12000, 40000); if (b.trim()) parts.push(`参考資料:\n<<<${b}\n>>>`); }
   if (!parts.length && !images.length) { toast('出題の素材がありません（本文・手書き・参考資料のいずれかを選んでください）'); return 0; }
   const have = [...new Set([...genItems(), ...maskItems()].map(x => x.w))];
-  const r = await askJSON(`あなたは学習用の一問一答を作る先生です。与えられた素材から、覚えておくべき重要事項を ${n} 個選び、それぞれの一問一答を作ってください。出力は JSON オブジェクトのみ。
+  const r = await askJSON(`あなたは学習用の一問一答を作る先生です。与えられた素材から、覚えておくべき重要事項を ${n} 個選び、それぞれの一問一答を作ってください。出力は JSON オブジェクトのみ。${studyRule('一問一答の作成')}
 {"items":[{"question":"4択用の問題文","qw":"記述式用の問題文","answer":"答え","choices":["選択肢1","選択肢2","選択肢3","選択肢4"],"explanation":"解説","from":"text|ink|src"}]}
 ルール:
 - 重要な用語・定義・人物・出来事・数値・公式・因果関係などを、素材全体からまんべんなく選ぶ。似た問題を重ねない。
@@ -3706,7 +3706,7 @@ async function createExam0(opt) {
   try { items = await knowledgeItems(opt, imgs); } catch (e) { if (e && (e.name === 'AbortError' || e.code === 'aborted')) { aiError(e); return; } console.warn('knowledge items', e); }
   let ex;
   for (let lite = false; ; lite = true) try {
-    ex = await askJSON(`以下の学習内容から、本番形式の試験を作ってください。出力は JSON オブジェクトのみ。
+    ex = await askJSON(`以下の学習内容から、本番形式の試験を作ってください。出力は JSON オブジェクトのみ。${studyRule('テストの作成')}
 {"title":"試験タイトル","questions":[{"id":"q1","type":"mc|tf|short|essay|calc|tfset|tfcombo|order|match|multi|cloze","ask":"define|tfchoice（該当するときだけ）","covers":["K1"],"points":配点,"lead":"問題の前に示す題材（任意）","leadStyle":"dialog|notes|material|record","figure":図表（任意）,"question":"問題文","choices":["mc のときだけ4つ"],"answer":"mc: 正しい選択肢の文字列 / tf: ○ か × / short: 正答 / essay: 模範解答","accept":["short のときだけ：正解とする別表記"],"rubric":"essay のときだけ：採点基準（要素と配点）","keyword":"この問題で問うている重要語句（1語）","explanation":"解説（1〜2文）"}]}
 計算問題（calc）の形：${CALC_SCHEMA}
 ${XF_SCHEMA.replace(/format/g, 'type')}
@@ -3766,7 +3766,7 @@ async function extraCoverage(left, opt, flat) {
   const shape = flat
     ? `{"questions":[小問（type は short / mc / tfset / match / cloze / order など）]}`
     : `{"parts":[{"id":"P1","heading":"基本事項の確認","intro":"次の問いに答えよ。","style":"set","passage":"","wordBank":[],"questions":[小問（format は short / mc / tfset / match / cloze / order など）]}]}`;
-  return askJSON(`学習内容の知識の確認テストに、次の知識項目をすべて問う問題を追加してください。出力は JSON オブジェクトのみ。
+  return askJSON(`学習内容の知識の確認テストに、次の知識項目をすべて問う問題を追加してください。出力は JSON オブジェクトのみ。${studyRule('テストの作成')}
 ${shape}
 小問の形：{"id":"…","${flat ? 'type' : 'format'}":"…","covers":["K1"],"points":配点,"question":"問題文","choices":["mc のとき4つ"],"answer":"正答","accept":["short のとき別表記"],"keyword":"問うている語句","explanation":"解説（1文）"}
 ${flat ? XF_SCHEMA.replace(/format/g, 'type') : XF_SCHEMA}
@@ -3999,14 +3999,14 @@ function scalePoints(qs) {
 // ---- 覚えるべき事項（知識項目）----
 async function knowledgeItems(opt, imgs) {
   const text = examScopeText(opt.src) + (inkTextBlock() ? '\n\n' + inkTextBlock() : '');
-  const sig = hashStr(text + '|' + (imgs.length ? inkCount() : 0));
+  const sig = hashStr(text + '|' + (imgs.length ? inkCount() : 0) + '|' + String(study.aiNote || '').trim());
   if (study.kitems && study.kitems.sig === sig && (study.kitems.items || []).length) return study.kitems.items;
   const hit = (study.kcache || {})[sig];
   if (hit && (hit.items || []).length) { study.kitems = { sig, at: hit.at, items: hit.items }; saveStudy(); return hit.items; }
   const chars = text.replace(/\s/g, '').length;
   const n = Math.max(12, Math.min(100, Math.round(chars / 80) + (imgs.length ? 10 : 0)));
   const words = maskItems().map(m => m.w);
-  const r = await askJSON(`次の学習内容から、学習者が覚えておくべき知識事項をもれなく列挙してください。出力は JSON オブジェクトのみ。
+  const r = await askJSON(`次の学習内容から、学習者が覚えておくべき知識事項をもれなく列挙してください。出力は JSON オブジェクトのみ。${studyRule('出題範囲の洗い出し')}
 {"items":[["事項（語句・人物・年代・公式など。短く）","種類","覚える内容（30字以内）",重要度,"見出し"]]}
 - 種類：用語 / 人物 / 出来事 / 年代・数値 / 公式・法則 / 分類・構成 / 順序・手順 / 因果・理由 / 特徴・性質 / その他
 - 重要度：3（中心となる事項）/ 2（重要）/ 1（細かい事項）
@@ -4245,7 +4245,7 @@ function runExam(ex) {
     }
     if (toAI.length && sample) {
       try {
-        const r = await askJSON(`次の試験の解答を採点してください。出力は JSON オブジェクトのみ。
+        const r = await askJSON(`次の試験の解答を採点してください。出力は JSON オブジェクトのみ。${studyRule('採点')}
 {"results":[{"id":"q3","score":得点,"comment":"短い講評（良い点・不足点）","ok":[cloze のときだけ]}]}
 - short（短答）：意味が同じ表記ゆれ・同義語は満点、誤りは0点。
 ${CLOZE_AI_RULE}
@@ -4421,7 +4421,7 @@ async function createPartExam0(opt) {
   if (relText) scope += '\n' + relText;
   let ex;
   for (let lite = false; ; lite = true) try {
-    ex = await askJSON(`以下の学習内容から、大問形式の本番テストを作ってください。出力は JSON オブジェクトのみ。
+    ex = await askJSON(`以下の学習内容から、大問形式の本番テストを作ってください。出力は JSON オブジェクトのみ。${studyRule('テストの作成')}
 {"title":"試験タイトル","parts":[{"id":"P1","heading":"大問の題","intro":"大問の指示文（例：次の文章を読み、後の問いに答えよ。）","style":"explain|dialog|notes|material|record|data|set","passage":"題材の文章（set のときは空）","figure":図表（任意）,"wordBank":["語群（語群選択の小問があるときのみ）"],"questions":[小問,…]}]}
 passage の書き方：style に合わせて書く。空欄は［ア］［イ］…、下線部は【①語句】【②語句】…の形で書く。空欄にした語は passage に残さない。
 figure（任意。内容の理解や読み取り問題に役立つときだけ）：{"kind":"chart","title":"…","caption":"…","chart":Chart.js v4 の設定（関数は書かない）} / {"kind":"table","title":"…","table":{"columns":[…],"rows":[[…]]}} / {"kind":"diagram","title":"…","diagram":"Mermaid 記法"}。学習内容にない数値を使うときは caption に「例示」と書く。
@@ -4582,7 +4582,7 @@ function runPartExam(ex) {
     }
     if (toAI.length && sample) {
       try {
-        const r = await askJSON(`次の試験の解答を採点してください。出力は JSON オブジェクトのみ。
+        const r = await askJSON(`次の試験の解答を採点してください。出力は JSON オブジェクトのみ。${studyRule('採点')}
 {"results":[{"id":"P1-3","score":得点,"comment":"短い講評","ok":[cloze のときだけ]}]}
 - short（記述・語句）：意味が同じ表記ゆれ・同義語は満点、誤りは0点。
 ${CLOZE_AI_RULE}
@@ -4733,10 +4733,32 @@ function examMissedBox(ex) {
 
 let examOpt = { fmt: 'parts', per: 1, qn: 4, cover: 'all', timed: true, min: 30, count: 15, level: 'std', calc: 'auto', src: false, ink: true, focus: true, rel: true, cross: false };
 function segPick(list, cur, on) { return h('div', { class: 'seg', style: 'flex-wrap:wrap' }, list.map(([k, lab]) => h('button', { class: 'tb' + (cur === k ? ' on' : ''), text: lab, onclick: () => on(k) }))); }
+// ノートごとの「AIへの指示」（演習の問題作成・採点に渡す）
+function studyRule(kind) {
+  const s = String((study && study.aiNote) || '').trim();
+  if (!s) return '';
+  return `\n【学習者からの指示（このノートでの${kind}について）】\n<<<\n${s.slice(0, 3000)}\n>>>\n上の指示にできるだけ従う。ただし、出力の形式（JSON）と、問題・採点の正しさに関わる決まりはこの後のルールを優先する。\n`;
+}
+const AI_NOTE_EX = ['英単語は「英語→日本語」の向きで出題する', '人名は姓名をフルで答えさせる', '数値は単位まで答えさせ、単位の誤りは不正解にする', '漢字の誤字は不正解にする（ひらがなは部分点）', '入試レベルの応用問題を多めにする', '解説は短く、覚え方のコツを1つ添える'];
+function aiNoteCard() {
+  const ta = h('textarea', { style: 'width:100%;box-sizing:border-box;min-height:72px;font:14px/1.5 inherit;padding:6px 8px', placeholder: '例：英単語は「英語→日本語」の向きで出題する／年号は西暦で答えさせる／漢字の誤字は不正解にする' });
+  ta.value = study.aiNote || '';
+  let tm = 0;
+  ta.oninput = () => { clearTimeout(tm); tm = setTimeout(() => { study.aiNote = ta.value; saveStudy(); }, 500); };
+  ta.onchange = () => { study.aiNote = ta.value; saveStudy(); };
+  const add = s => { ta.value = (ta.value.trim() ? ta.value.trim() + '\n' : '') + s; study.aiNote = ta.value; saveStudy(); };
+  return h('details', { class: 'card', style: 'padding:8px 10px;margin-bottom:10px', open: !!(study.aiNote || '').trim() },
+    h('summary', { style: 'cursor:pointer;font-weight:700', text: 'AIへの指示（このノートだけ）' + ((study.aiNote || '').trim() ? '　✓ 設定済み' : '') }),
+    h('div', { class: 'cm', style: 'margin:6px 0', text: '一問一答と本番テストの問題を作るとき・採点するときに、AIへ毎回伝えます。出題の向き・答え方・難しさ・採点の厳しさなど、このノートに合わせた希望を書いてください。' }),
+    ta,
+    h('div', { class: 'row', style: 'flex-wrap:wrap;gap:4px;margin-top:6px' }, h('span', { class: 'cm', text: '例を追加：' }), AI_NOTE_EX.map(s => h('button', { class: 'bb', text: s, onclick: () => add(s) }))),
+    h('div', { class: 'cm', style: 'margin-top:6px', text: 'すでに作った一問一答には反映されません。反映するには「白塗りの問題を作り直す」や、自動作成した問題を消して作り直してください。' }));
+}
 function renderStudyTab(body) {
   const items = maskItems();
   const ready = items.filter(it => study.bank[it.mid] && study.bank[it.mid].w === it.w).length;
   const qf = quizFrom(quizOpt, items), gens = genItems(), nInk = inkCount(), nSrc = checkedSrcs().length;
+  body.append(aiNoteCard());
   body.append(h('div', { class: 'sec', style: 'margin-top:0', text: '一問一答' }));
   const matBox = (o, onCh) => h('div', { class: 'row', style: 'flex-wrap:wrap;gap:4px 12px' },
     [['text', '本文'], ['ink', `手書き（${nInk}画）`], ['src', `参考資料（${nSrc}件）`]].map(([k, lab]) => {
