@@ -111,6 +111,7 @@ main{flex:1;display:flex;min-height:0;position:relative}
 #body h3{font-size:1.12em;line-height:var(--row);margin:0}
 #body blockquote{margin:0;padding-left:.8em;border-left:3px solid var(--acc);color:#4a463f}
 #body ul,#body ol{margin:0;padding-left:1.6em}
+#body sup,#body sub{line-height:0}
 #body hr{border:none;border-top:1px dashed #9fb3c4;margin:calc(var(--row)/2 - .5px) 0}
 #body .blk{margin-top:calc(var(--row)/2);margin-bottom:calc(var(--row)/2)}
 #body .formula{font-family:"STIX Two Math","Times New Roman",serif;background:#f7f5ef;padding:0 8px;border-radius:6px}
@@ -344,8 +345,8 @@ body.m-mask.rectOn #imHit{pointer-events:auto;touch-action:none;cursor:crosshair
 .esc{font-weight:700;border-radius:8px;padding:2px 8px;font-size:13px}
 .esc.ok{background:#e6f3e8;color:#2e7d4f}.esc.pt{background:#fbf1dc;color:#9a6b12}.esc.ng{background:#fbe9e6;color:#c0392b}
 .part{background:#fbfaf6;border:1px solid var(--bd);border-radius:16px;padding:16px 16px 4px;margin-bottom:22px}
-.ph{display:flex;align-items:baseline;gap:10px;font-size:18px;font-weight:700;margin-bottom:6px}
-.ph .pn{background:var(--ink);color:#fff;border-radius:8px;padding:2px 10px;font-size:15px}
+.xph{display:flex;align-items:baseline;gap:10px;font-size:18px;font-weight:700;margin-bottom:6px}
+.xph .pn{background:var(--ink);color:#fff;border-radius:8px;padding:2px 10px;font-size:15px}
 .pi{font-size:15px;margin:4px 0 10px}
 .psg{background:#fff;border:1px solid #e3ded3;border-radius:12px;padding:14px 18px;font-size:16px;line-height:1.95;margin-bottom:12px}
 .psg p{margin:0 0 .6em}.psg p:last-child{margin:0}
@@ -1279,7 +1280,7 @@ function serializeBody() {
   const c = bodyEl.cloneNode(true);
   c.querySelectorAll('.blk').forEach(b => { b.textContent = ''; });
   c.querySelectorAll('.mask').forEach(m => m.classList.remove('open', 'wrong', 'right'));
-  c.querySelectorAll('.math').forEach(m => { m.textContent = ''; });
+  c.querySelectorAll('.math').forEach(m => { m.textContent = ''; m.style.removeProperty('vertical-align'); m.style.removeProperty('margin-bottom'); m.style.removeProperty('margin-top'); if (!m.getAttribute('style')) m.removeAttribute('style'); });
   stripTypedCorr(c);
   return c.innerHTML.replace(/\u200B/g, '');
 }
@@ -1512,6 +1513,7 @@ function renderMath(span) {
       const node = await MathJax.tex2svgPromise(tex, { display: disp });
       if (!span.isConnected && !span.closest('.xov,.md,#pnBody')) { /* まだ描画先に入っていない場合も置き換える */ }
       span.textContent = ''; span.append(node);
+      if (span.closest && span.closest('#body')) fitMathRows();
     } catch (e) { span.classList.add('merr'); }
   });
 }
@@ -1783,46 +1785,62 @@ let rulingKey = '';
 // 罫線の幅（ノートごと、作成時に選ぶ）：6mm（B罫・標準）/ 5mm（C罫）/ 4mm
 const RULES = [[6, '6mm', 'B罫・標準'], [5, '5mm', 'C罫'], [4, '4mm', '細かめ']];
 const ruleMM = () => { const r = cur && Number(cur.rule); return r === 5 || r === 4 ? r : 6; };
+// 罫線：行（縦書きでは列）の数ぶんを1枚の絵にして、各線を正確な位置に描く。
+// 1行分の模様を繰り返すと、画素への丸めが行ごとに積み重なり、下の行ほど文字とずれるため。
+function drawRuling(n, vert, mm, row) {
+  const key = [vert ? 'v' : 'h', n, row.toFixed(4), ruleMM()].join('/');
+  if (key === rulingKey) return;
+  rulingKey = key;
+  const ruling = $('#ruling'), q = row / 4, c = '#86a9c6', f = ruleMM() / 6;
+  const big = Math.max(1.05, mm * 0.24 * Math.sqrt(f)), small = Math.max(0.55, mm * 0.11 * Math.sqrt(f));
+  const r2 = v => +v.toFixed(3);
+  let w, hgt, body = '';
+  if (!vert) {
+    w = row; hgt = n * row;
+    for (let k = 0; k < n; k++) {
+      const y = r2(k * row + row - 0.5), m = r2(k * row + row / 2);
+      body += `<line x1="0" y1="${y}" x2="${r2(w)}" y2="${y}"/><circle cx="${r2(q)}" cy="${y}" r="${big}"/><circle class="s" cx="${r2(q * 3)}" cy="${y}" r="${small}"/><circle class="s" cx="${r2(q)}" cy="${m}" r="${small}"/><circle class="s" cx="${r2(q * 3)}" cy="${m}" r="${small}"/>`;
+    }
+  } else {
+    w = n * row; hgt = row;
+    for (let k = 0; k < n; k++) {
+      const x = r2(k * row + row - 0.5), m = r2(k * row + row / 2);
+      body += `<line x1="${x}" y1="0" x2="${x}" y2="${r2(hgt)}"/><circle cx="${x}" cy="${r2(q)}" r="${big}"/><circle class="s" cx="${x}" cy="${r2(q * 3)}" r="${small}"/><circle class="s" cx="${m}" cy="${r2(q)}" r="${small}"/><circle class="s" cx="${m}" cy="${r2(q * 3)}" r="${small}"/>`;
+    }
+  }
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${r2(w)}" height="${r2(hgt)}" viewBox="0 0 ${r2(w)} ${r2(hgt)}"><style>line{stroke:${c};stroke-width:.8;stroke-opacity:.75}circle{fill:${c}}.s{fill-opacity:.85}</style>${body}</svg>`;
+  ruling.style.backgroundImage = `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
+  ruling.style.backgroundSize = `${w}px ${hgt}px`;
+  ruling.style.backgroundRepeat = vert ? 'repeat-y' : 'repeat-x';
+  ruling.style.backgroundPosition = vert ? 'right top' : `${-q}px 0`;
+}
+// 1行より高い数式（分数など）がある行は、ちょうど何行分かの高さにする（その下の文字が罫線からずれないように）
+function fitMathRows() {
+  const clear = m => { m.style.removeProperty('vertical-align'); m.style.removeProperty('margin-bottom'); m.style.removeProperty('margin-top'); };
+  if (!cur || paper.classList.contains('vert')) { $$('.math', bodyEl).forEach(clear); return; }
+  const row = parseFloat(getComputedStyle(paper).getPropertyValue('--row')) || 0; if (!row) return;
+  for (const m of $$('.math', bodyEl)) {
+    const hh = m.getBoundingClientRect().height;
+    if (m.classList.contains('disp')) {   // 独立した行の数式：上下の余白で、ちょうど何行分かの高さにする
+      const n = Math.max(1, Math.ceil((hh + 0.5) / row)), v = ((n * row - hh) / 2).toFixed(3) + 'px';
+      if (m.style.marginTop !== v) m.style.marginTop = v;
+      if (m.style.marginBottom !== v) m.style.marginBottom = v;
+      continue;
+    }
+    if (hh <= row * 0.98) { clear(m); continue; }
+    const n = Math.ceil((hh + 0.5) / row), mb = (n * row - hh).toFixed(3) + 'px';
+    if (m.style.verticalAlign !== 'top') m.style.verticalAlign = 'top';
+    if (m.style.marginBottom !== mb) m.style.marginBottom = mb;
+  }
+}
 function applyPaperGeometry() {
   const mm = W / 182;                       // B5 width = 182mm
-  const row = mm * ruleMM();                // 罫線の間隔
+  // 罫線の間隔。ブラウザは行の高さを 1/64px 単位で扱うので、その単位にそろえる（文字の行と罫線が下に行くほどずれないように）
+  const row = Math.round(mm * ruleMM() * 64) / 64;
   paper.style.setProperty('--mm', mm + 'px');
   paper.style.setProperty('--row', row + 'px');
-  // ruling tile: 6mm wide x 1 row. 大ドット＝罫線上 6mm 間隔 / 細ドット＝3mm 格子（行の中央と罫線上）
   const vert = paper.classList.contains('vert');
-  const key = mm.toFixed(3) + '/' + ruleMM() + (vert ? '/v' : '');
-  const ruling = $('#ruling');
-  if (key !== rulingKey && vert) {
-    rulingKey = key;
-    const tw = row, q = row / 4, x = row - 0.5, c = '#86a9c6', f = ruleMM() / 6;
-    const big = Math.max(1.05, mm * 0.24 * Math.sqrt(f)), small = Math.max(0.55, mm * 0.11 * Math.sqrt(f));
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${tw}" height="${row}" viewBox="0 0 ${tw} ${row}">` +
-      `<line x1="${x}" y1="0" x2="${x}" y2="${row}" stroke="${c}" stroke-width="0.8" stroke-opacity="0.75"/>` +
-      `<circle cx="${x}" cy="${q}" r="${big}" fill="${c}"/>` +
-      `<circle cx="${x}" cy="${q * 3}" r="${small}" fill="${c}" fill-opacity="0.85"/>` +
-      `<circle cx="${row / 2}" cy="${q}" r="${small}" fill="${c}" fill-opacity="0.85"/>` +
-      `<circle cx="${row / 2}" cy="${q * 3}" r="${small}" fill="${c}" fill-opacity="0.85"/>` +
-      `</svg>`;
-    ruling.style.backgroundImage = `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
-    ruling.style.backgroundSize = `${tw}px ${row}px`;
-    ruling.style.backgroundPosition = 'right top';
-  }
-  if (key !== rulingKey) {
-    rulingKey = key;
-    // 横方向のドット間隔も罫線の幅に合わせる（6mm罫 → 6mm 間隔、4mm罫 → 4mm 間隔）
-    const tw = row, q = tw / 4, y = row - 0.5, c = '#86a9c6', f = ruleMM() / 6;
-    const big = Math.max(1.05, mm * 0.24 * Math.sqrt(f)), small = Math.max(0.55, mm * 0.11 * Math.sqrt(f));
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${tw}" height="${row}" viewBox="0 0 ${tw} ${row}">` +
-      `<line x1="0" y1="${y}" x2="${tw}" y2="${y}" stroke="${c}" stroke-width="0.8" stroke-opacity="0.75"/>` +
-      `<circle cx="${q}" cy="${y}" r="${big}" fill="${c}"/>` +
-      `<circle cx="${q * 3}" cy="${y}" r="${small}" fill="${c}" fill-opacity="0.85"/>` +
-      `<circle cx="${q}" cy="${row / 2}" r="${small}" fill="${c}" fill-opacity="0.85"/>` +
-      `<circle cx="${q * 3}" cy="${row / 2}" r="${small}" fill="${c}" fill-opacity="0.85"/>` +
-      `</svg>`;
-    ruling.style.backgroundImage = `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
-    ruling.style.backgroundSize = `${tw}px ${row}px`;
-    ruling.style.backgroundPosition = `${-q}px 0`;
-  }
+  fitMathRows();
   // snap every block to the ruling grid so text after it stays on the lines
   for (const fig of bodyEl.children) {
     if (!fig.classList || !fig.classList.contains('blk')) continue;
@@ -1862,6 +1880,7 @@ function relayout() {
     const right = bodyEl.offsetLeft + bodyEl.offsetWidth, n = Math.max(1, Math.floor((right - mm * 12) / row));
     rl.style.top = bodyEl.offsetTop + 'px'; rl.style.height = bodyEl.offsetHeight + 'px';
     rl.style.left = (right - n * row) + 'px'; rl.style.width = (n * row) + 'px'; rl.style.right = 'auto';
+    drawRuling(n, true, mm, row);
     dpr = Math.min(window.devicePixelRatio || 1, Math.sqrt(15e6 / (W * H)));
     for (const c of [cvM, cvP]) {
       c.width = Math.max(1, Math.floor(W * dpr)); c.height = Math.max(1, Math.floor(H * dpr));
@@ -1880,10 +1899,13 @@ function relayout() {
   const mh = Math.round(want) + 'px';
   if (paper.style.minHeight !== mh) paper.style.minHeight = mh;
   const H = paper.offsetHeight;
-  const rTop = bodyEl.offsetTop - row * 0.12;
+  // 本文の上端（小数まで）から罫線の開始位置を求める（offsetTop は整数に丸められるため使わない）
+  const bTop = bodyEl.getBoundingClientRect().top - paper.getBoundingClientRect().top - paper.clientTop;
+  const rTop = bTop - row * 0.12;
   rl.style.top = rTop + 'px';
   const rows = Math.max(1, Math.floor((H - rTop - mm * 10) / row));
   rl.style.height = (rows * row) + 'px';
+  drawRuling(rows, false, mm, row);
   dpr = Math.min(window.devicePixelRatio || 1, Math.sqrt(15e6 / (W * H)));
   for (const c of [cvM, cvP]) {
     c.width = Math.max(1, Math.floor(W * dpr)); c.height = Math.max(1, Math.floor(H * dpr));
@@ -4495,7 +4517,7 @@ function answerInput(q, part, ex) {
   return h('div', null, ta, h('div', { style: 'text-align:right' }, cnt));
 }
 function partHeader(p, pi) {
-  return [h('div', { class: 'ph' }, h('span', { class: 'pn', text: `第${pi + 1}問` }), h('span', { text: p.heading })),
+  return [h('div', { class: 'xph' }, h('span', { class: 'pn', text: `第${pi + 1}問` }), h('span', { text: p.heading })),
     p.intro ? h('div', { class: 'pi', text: p.intro }) : null,
     p.passage ? renderPassage(p.passage, p.style) : null,
     figureBox(p.figure),
@@ -4595,7 +4617,7 @@ function showPartResult(ex) {
   wrap.append(coverageBox(ex, () => ov.close()) || '', examMissedBox(ex) || '', h('div', { class: 'psum' }, ex.parts.map((p, pi) => { const g = p.questions.reduce((a, q) => a + ((ex.results[q.id] || {}).score || 0), 0), t = p.questions.reduce((a, q) => a + q.points, 0); return h('span', { class: 'chip', text: `第${pi + 1}問 ${g}/${t}` }); })));
   ex.parts.forEach((p, pi) => {
     const sec = h('div', { class: 'part' }, h('details', { class: 'pd' }, h('summary', { text: '問題文・図表を表示' }), ...partHeader(p, pi).slice(1)));
-    sec.prepend(h('div', { class: 'ph' }, h('span', { class: 'pn', text: `第${pi + 1}問` }), h('span', { text: p.heading })));
+    sec.prepend(h('div', { class: 'xph' }, h('span', { class: 'pn', text: `第${pi + 1}問` }), h('span', { text: p.heading })));
     p.questions.forEach((q, qi) => {
       const r = ex.results[q.id] || { score: 0 }, a = ex.answers[q.id];
       const full = r.score >= q.points, part = r.score > 0 && !full;
